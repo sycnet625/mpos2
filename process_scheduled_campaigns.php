@@ -2,6 +2,10 @@
 <?php
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/config_loader.php';
+if (palweb_solo_lan()) {
+    echo "Campañas de WhatsApp desactivadas en la instalación LAN.\n";
+    exit;
+}
 
 $token = $argv[1] ?? '';
 if ($token === '') {

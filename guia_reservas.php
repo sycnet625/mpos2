@@ -1137,5 +1137,6 @@ window.addEventListener('scroll', () => {
     });
 }, { passive: true });
 </script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

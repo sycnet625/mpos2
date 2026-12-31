@@ -20,6 +20,18 @@ require_once 'product_image_pipeline.php';
 require_once 'config_loader.php';
 $EMP_ID = intval($config['id_empresa']);
 $localPath = __DIR__ . '/assets/product_images/';
+$SUC_ID = intval($config['id_sucursal']);
+if (empty($_SESSION['web_manager_token'])) $_SESSION['web_manager_token'] = bin2hex(random_bytes(32));
+$catalogSucursal = 0;
+try {
+    $pdo->exec("CREATE TABLE IF NOT EXISTS web_catalogo_config (id_empresa INT NOT NULL, id_sucursal INT NOT NULL, sucursal_catalogo INT NOT NULL DEFAULT 0, PRIMARY KEY (id_empresa, id_sucursal)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $stmtCatalogo = $pdo->prepare("SELECT sucursal_catalogo FROM web_catalogo_config WHERE id_empresa=? AND id_sucursal=?");
+    $stmtCatalogo->execute([$EMP_ID, $SUC_ID]);
+    $catalogSucursal = (int) $stmtCatalogo->fetchColumn();
+} catch (PDOException $e) {
+    error_log('Configuración del catálogo web: ' . $e->getMessage());
+}
+
 
 function webmgr_has_image(string $code): bool {
     $safe = trim($code);
@@ -40,6 +52,57 @@ function webmgr_has_image(string $code): bool {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Content-Type: application/json');
     $input = json_decode(file_get_contents('php://input'), true);
+
+    if (($input['action'] ?? '') === 'set_catalog_sucursal') {
+        try {
+            if (!hash_equals($_SESSION['web_manager_token'], (string)($input['token'] ?? ''))) throw new Exception('Sesión inválida. Recarga la página.');
+            $value = filter_var($input['value'] ?? null, FILTER_VALIDATE_INT);
+            if ($value === false || $value < 0 || $value > 6) throw new Exception('Sucursal inválida');
+            $stmt = $pdo->prepare("INSERT INTO web_catalogo_config (id_empresa, id_sucursal, sucursal_catalogo) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE sucursal_catalogo=VALUES(sucursal_catalogo)");
+            $stmt->execute([$EMP_ID, $SUC_ID, $value]);
+            echo json_encode(['status' => 'success']);
+        } catch (Exception $e) {
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'msg' => $e->getMessage()]);
+        }
+        exit;
+    }
+
+    // Activar en la web los productos activos con saldo positivo de la sucursal actual.
+    if (($input['action'] ?? '') === 'activar_existencias_sucursal') {
+        try {
+            if (!hash_equals($_SESSION['web_manager_token'], (string)($input['token'] ?? ''))) throw new Exception('Sesión inválida. Recarga la página.');
+            if ($SUC_ID < 1 || $SUC_ID > 6) throw new Exception('Sucursal activa inválida.');
+            $pdo->beginTransaction();
+            $stmt = $pdo->prepare('SELECT p.codigo, p.sucursales_web, p.es_web, p.es_suc' . $SUC_ID . ' AS asignado
+                FROM productos p JOIN (SELECT id_producto FROM stock_almacen WHERE id_sucursal = ?
+                    GROUP BY id_producto HAVING SUM(cantidad) > 0) existencias ON existencias.id_producto = p.codigo
+                WHERE p.activo = 1 AND p.id_empresa = ? FOR UPDATE');
+            $stmt->execute([$SUC_ID, $EMP_ID]);
+            $productosConExistencia = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            $update = $pdo->prepare('UPDATE productos SET es_web = 1, es_suc' . $SUC_ID . ' = 1, sucursales_web = ? WHERE codigo = ? AND id_empresa = ?');
+            $modificados = 0;
+            foreach ($productosConExistencia as $producto) {
+                $sucursales = array_values(array_unique(array_filter(array_map('trim', explode(',', (string)($producto['sucursales_web'] ?? ''))), 'strlen')));
+                // Una lista vacía ya significa visible en todas las sucursales.
+                // Conservar esa visibilidad al registrar la asignación explícita.
+                $contieneSucursal = in_array((string)$SUC_ID, $sucursales, true);
+                if (!$sucursales) $sucursales = ['1', '2', '3', '4', '5', '6'];
+                elseif (!$contieneSucursal) $sucursales[] = (string)$SUC_ID;
+                if ((int)$producto['es_web'] !== 1 || (int)$producto['asignado'] !== 1 || !$contieneSucursal) {
+                    $update->execute([implode(',', $sucursales), $producto['codigo'], $EMP_ID]);
+                    $modificados++;
+                }
+            }
+            $pdo->commit();
+            echo json_encode(['status' => 'success', 'encontrados' => count($productosConExistencia), 'modificados' => $modificados, 'sucursal' => $SUC_ID]);
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'msg' => $e->getMessage()]);
+        }
+        exit;
+    }
 
     // Acción masiva: desmarcar sucursal entera (todos los productos)
     if (isset($input['action']) && $input['action'] === 'bulk_unmark_sucursal_all') {
@@ -163,6 +226,8 @@ $cat = $_GET['cat'] ?? '';
 $filterStatus = $_GET['status'] ?? 'all';
 $filterType = $_GET['prod_type'] ?? '';
 $filterSucursal = intval($_GET['suc'] ?? 0);
+$soloConExistencia = isset($_GET['con_existencia']) && $_GET['con_existencia'] === '1';
+$sucursalExistencia = ($filterSucursal >= 1 && $filterSucursal <= 6) ? $filterSucursal : $SUC_ID;
 
 $allowedPerPage = [25, 50, 100, 200];
 $perPage = in_array(intval($_GET['pp'] ?? 0), $allowedPerPage) ? intval($_GET['pp']) : 50;
@@ -194,8 +259,16 @@ if ($filterStatus === 'no_web')    $where .= " AND p.es_web = 0";
 if ($filterStatus === 'no_desc')   $where .= " AND (p.descripcion IS NULL OR p.descripcion = '')";
 if ($filterStatus === 'no_img')    $where .= " AND p.es_web = 1";
 
-if ($filterSucursal >= 1 && $filterSucursal <= 6)
-    $where .= " AND FIND_IN_SET($filterSucursal, p.sucursales_web) > 0";
+if ($filterSucursal >= 1 && $filterSucursal <= 6) {
+    // El selector identifica productos de la sucursal, no su visibilidad web.
+    $where .= " AND p.es_suc" . $filterSucursal . " = 1";
+}
+
+if ($soloConExistencia) {
+    // Sumar todos los almacenes de la sucursal; una fila positiva aislada no
+    // basta si el saldo total del producto es cero o negativo.
+    $where .= " AND EXISTS (SELECT 1 FROM stock_almacen sa WHERE sa.id_producto = p.codigo AND sa.id_sucursal = " . (int)$sucursalExistencia . " GROUP BY sa.id_producto HAVING SUM(sa.cantidad) > 0)";
+}
 
 $page = max(1, intval($_GET['page'] ?? 1));
 $offset = ($page - 1) * $perPage;
@@ -261,6 +334,20 @@ $cats = $pdo->query("SELECT DISTINCT categoria FROM productos WHERE activo=1 AND
         </div>
     </section>
 
+    <div class="glass-card p-3 mb-3 no-print">
+        <label for="catalogSucursal" class="form-label fw-bold">Productos que se muestran en la tienda principal</label>
+        <div class="d-flex flex-wrap align-items-center gap-2">
+            <select id="catalogSucursal" class="form-select w-auto" data-saved="<?= $catalogSucursal ?>">
+                <option value="0" <?= $catalogSucursal === 0 ? 'selected' : '' ?>>Sucursal actual (<?= $SUC_ID ?>)</option>
+                <?php for ($i = 1; $i <= 6; $i++): ?>
+                    <option value="<?= $i ?>" <?= $catalogSucursal === $i ? 'selected' : '' ?>>Sucursal <?= $i ?></option>
+                <?php endfor; ?>
+            </select>
+            <span id="catalogStatus" role="status" aria-live="polite"></span>
+        </div>
+        <small class="text-muted">Cambia el filtro del catálogo público. Los productos sin sucursales asignadas se muestran en todas; los precios y existencias siguen siendo los de esta tienda.</small>
+    </div>
+
     <!-- ── Filtros ─────────────────────────────────────────────────────────── -->
     <div class="glass-card p-3 mb-3 inventory-fade-in no-print">
         <form class="row g-2 align-items-center" method="get" id="filterForm">
@@ -282,12 +369,18 @@ $cats = $pdo->query("SELECT DISTINCT categoria FROM productos WHERE activo=1 AND
                 </select>
             </div>
             <div class="col-auto">
-                <select class="form-select form-select-sm" name="suc" onchange="this.form.submit()" title="Filtrar por sucursal asignada">
+                <select class="form-select form-select-sm" name="suc" onchange="this.form.submit()" title="Filtrar por productos asignados a la sucursal">
                     <option value="0">Todas las Sucursales</option>
                     <?php for($i=1; $i<=6; $i++): ?>
                     <option value="<?php echo $i; ?>" <?php echo $filterSucursal==$i?'selected':''; ?>>Sucursal <?php echo $i; ?></option>
                     <?php endfor; ?>
                 </select>
+            </div>
+            <div class="col-auto">
+                <label class="form-check form-check-inline m-0" title="Suma las existencias de los almacenes de la sucursal elegida">
+                    <input class="form-check-input" type="checkbox" name="con_existencia" value="1" <?= $soloConExistencia ? 'checked' : '' ?> onchange="this.form.submit()">
+                    <span class="form-check-label">Con existencia · sucursal <?= (int)$sucursalExistencia ?></span>
+                </label>
             </div>
             <div class="col-auto">
                 <select class="form-select form-select-sm" name="cat" onchange="this.form.submit()">
@@ -309,7 +402,7 @@ $cats = $pdo->query("SELECT DISTINCT categoria FROM productos WHERE activo=1 AND
                     <?php endforeach; ?>
                 </select>
             </div>
-            <?php if ($search || $cat || $filterStatus !== 'all' || $filterType || $filterSucursal): ?>
+            <?php if ($search || $cat || $filterStatus !== 'all' || $filterType || $filterSucursal || $soloConExistencia): ?>
             <div class="col-auto">
                 <a class="btn btn-outline-danger btn-sm" href="web_manager.php">✕ Limpiar</a>
             </div>
@@ -324,6 +417,9 @@ $cats = $pdo->query("SELECT DISTINCT categoria FROM productos WHERE activo=1 AND
             <button class="btn btn-sm btn-outline-secondary" onclick="selectAll(true)"><i class="fas fa-check-square me-1"></i>Sel. todos</button>
             <button class="btn btn-sm btn-outline-secondary" onclick="selectAll(false)"><i class="fas fa-square me-1"></i>Desel. todos</button>
             <div class="vr mx-1"></div>
+            <button type="button" id="activarExistenciaBtn" class="btn btn-sm btn-primary" onclick="activarExistenciasSucursal()" title="Activa en web y asigna a la sucursal actual todos los productos activos con existencia positiva">
+                <i class="fas fa-boxes me-1"></i>Activar con existencia · suc. <?= $SUC_ID ?>
+            </button>
             <button class="btn btn-sm btn-success" onclick="bulkAction('web_on')"><i class="fas fa-globe me-1"></i>Activar web</button>
             <button class="btn btn-sm btn-danger" onclick="bulkAction('web_off')"><i class="fas fa-eye-slash me-1"></i>Desactivar web</button>
             <div class="vr mx-1"></div>
@@ -474,7 +570,7 @@ $cats = $pdo->query("SELECT DISTINCT categoria FROM productos WHERE activo=1 AND
         <div class="d-flex justify-content-between align-items-center py-3 px-3" style="border-top:1px solid var(--pw-line)">
             <small class="text-muted">Total: <?php echo $total; ?> productos · <?php echo $perPage; ?>/pág</small>
             <?php
-                $pgBase = '?q='.urlencode($search).'&status='.$filterStatus.'&cat='.urlencode($cat).'&prod_type='.$filterType.'&suc='.$filterSucursal.'&pp='.$perPage;
+                $pgBase = '?q='.urlencode($search).'&status='.$filterStatus.'&cat='.urlencode($cat).'&prod_type='.$filterType.'&suc='.$filterSucursal.'&con_existencia='.($soloConExistencia ? '1' : '0').'&pp='.$perPage;
             ?>
             <nav>
                 <ul class="pagination pagination-sm mb-0">
@@ -572,6 +668,26 @@ $cats = $pdo->query("SELECT DISTINCT categoria FROM productos WHERE activo=1 AND
         }
     }
 
+    document.getElementById('catalogSucursal').addEventListener('change', async function () {
+        const select = this;
+        const status = document.getElementById('catalogStatus');
+        select.disabled = true;
+        status.textContent = 'Guardando...';
+        try {
+            const response = await fetch('web_manager.php', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({action: 'set_catalog_sucursal', value: Number(select.value), token: <?= json_encode($_SESSION['web_manager_token']) ?>})
+            });
+            const result = await response.json();
+            if (!response.ok || result.status !== 'success') throw new Error(result.msg || 'No se pudo guardar');
+            select.dataset.saved = select.value;
+            status.textContent = 'Guardado';
+        } catch (error) {
+            select.value = select.dataset.saved;
+            status.textContent = 'Error: ' + error.message;
+        } finally { select.disabled = false; }
+    });
+
     async function toggleReservable(id, checkbox) {
         const val = checkbox.checked ? 1 : 0;
         try {
@@ -664,6 +780,21 @@ $cats = $pdo->query("SELECT DISTINCT categoria FROM productos WHERE activo=1 AND
 
     function getSelectedCodes() {
         return [...document.querySelectorAll('.row-check:checked')].map(cb => cb.value);
+    }
+
+    async function activarExistenciasSucursal() {
+        const sucursal = <?= json_encode($SUC_ID) ?>;
+        if (!confirm(`Se activarán en web y asignarán a la sucursal ${sucursal} todos los productos activos con existencia positiva, aunque no estén en esta página. ¿Continuar?`)) return;
+        const btn = document.getElementById('activarExistenciaBtn');
+        btn.disabled = true;
+        try {
+            const res = await fetch('web_manager.php', {method:'POST', headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({action:'activar_existencias_sucursal', token:<?= json_encode($_SESSION['web_manager_token']) ?>})});
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') throw new Error(data.msg || 'No se pudo completar la operación.');
+            alert(`Sucursal ${data.sucursal}: ${data.encontrados} producto(s) con existencia, ${data.modificados} actualizado(s).`);
+            location.reload();
+        } catch (e) { alert('Error: ' + (e.message || 'No se pudo conectar.')); btn.disabled = false; }
     }
 
     async function bulkAction(type) {

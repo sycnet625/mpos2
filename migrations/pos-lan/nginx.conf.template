@@ -1,0 +1,99 @@
+# Generado por migrations/instalar_pos_lan.sh.
+# Servidor LAN: no requiere DNS público ni certificados de un emisor externo.
+limit_req_zone $binary_remote_addr zone=palweb_lan_login:10m rate=20r/m;
+
+server {
+    listen 80;
+    server_name pos.lan 172.17.0.3;
+    root __APP_ROOT__;
+
+    # Permite descargar la CA antes de que el navegador confíe en HTTPS.
+    location = /assets/certificados/palweb-pos-lan-ca.crt {
+        default_type application/x-x509-ca-cert;
+        add_header Content-Disposition 'attachment; filename="palweb-pos-lan-ca.crt"';
+        try_files $uri =404;
+    }
+
+    location / {
+        return 301 https://pos.lan$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    server_name pos.lan 172.17.0.3;
+    root __APP_ROOT__;
+    index pos.php index.php index.html;
+    client_max_body_size 512M;
+
+    ssl_certificate __TLS_DIR__/pos.lan.crt;
+    ssl_certificate_key __TLS_DIR__/pos.lan.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+
+    access_log /var/log/nginx/pos-lan_access.log;
+    error_log /var/log/nginx/pos-lan_error.log;
+
+    location = /assets/certificados/palweb-pos-lan-ca.crt {
+        default_type application/x-x509-ca-cert;
+        add_header Content-Disposition 'attachment; filename="palweb-pos-lan-ca.crt"';
+        try_files $uri =404;
+    }
+
+    # Mantener los archivos privados y herramientas fuera del sitio público.
+    location ~* ^/(?:backups|migrations|_deprecated|vendor|venv|wa_web_bridge|tests|docs)(?:/|$) {
+        return 404;
+    }
+    location ~* (?:\.php(?:[0-9]+|[.~_-].*)|\.(?:sql|cfg|env|log|bak|save|old|orig|swp|tgz|tar\.gz|sql\.gz|key|pem|csr|p12|pfx))$ {
+        return 404;
+    }
+    location ~ /\. {
+        deny all;
+    }
+
+    location = /pos { return 301 /pos/; }
+    location = /shop { return 301 /shop/; }
+    location = /products { return 301 /products/; }
+    location = /clock { return 301 /clock/; }
+    location = /pos/ { rewrite ^ /pos.php last; }
+    location = /shop/ { rewrite ^ /shop.php last; }
+    location = /products/ { rewrite ^ /products/index.php last; }
+    location = /products/login.php { rewrite ^ /login.php last; }
+    location = /clock/ { rewrite ^ /clock/index.php last; }
+
+    location = /service-worker.js {
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
+        add_header Service-Worker-Allowed "/";
+        try_files $uri =404;
+    }
+
+    location ~ ^/(?:marinero/)?(login|pin_auth)\.php$ {
+        limit_req zone=palweb_lan_login burst=5 nodelay;
+        try_files $uri =404;
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PALWEB_SOLO_LAN 1;
+        fastcgi_pass unix:__PHP_SOCKET__;
+    }
+
+    location = /pos_import.php {
+        client_max_body_size 12M;
+        try_files $uri =404;
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PALWEB_SOLO_LAN 1;
+        fastcgi_pass unix:__PHP_SOCKET__;
+    }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PALWEB_SOLO_LAN 1;
+        fastcgi_pass unix:__PHP_SOCKET__;
+    }
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}

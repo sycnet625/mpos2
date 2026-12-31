@@ -3,6 +3,11 @@
 // ARCHIVO: sync_client.php (EJECUTAR EN LOCAL/WINDOWS)
 // Sincroniza la BD Local con AWS. 
 // Uso: php sync_client.php
+require_once __DIR__ . '/pos_sync_core.php';
+if (pos_sync_config()) {
+    echo "Use pos_sync_job.php para la sincronización de este servidor.\n";
+    exit;
+}
 
 // Evitar timeout en conexiones lentas
 set_time_limit(300); 
@@ -10,6 +15,10 @@ ini_set('memory_limit', '256M');
 
 // Cargar DB y Configuración Local
 require_once __DIR__ . '/db.php';
+if (pos_sync_config($pdo)) {
+    echo "Use pos_sync_job.php para la sincronización de este servidor.\n";
+    exit;
+}
 $configFile = __DIR__ . '/pos.cfg';
 
 // LEER ID DE SUCURSAL LOCAL
@@ -19,15 +28,16 @@ $MI_SUCURSAL_ID = intval($config['id_sucursal'] ?? 0);
 if ($MI_SUCURSAL_ID === 0) die("❌ Error: No se detectó ID de sucursal en pos.cfg\n");
 
 // CONFIGURACIÓN REMOTA
-$REMOTE_URL = "http://tu-servidor-aws.com/api/api_sync_server.php"; // <--- PON TU URL REAL AQUÍ
-$API_KEY = "CubaLibre2026SecureSync"; // <--- DEBE COINCIDIR CON EL SERVIDOR
+$REMOTE_URL = trim((string)($config['sync_remote_url'] ?? ''));
+$API_KEY = (string)($config['sync_api_key'] ?? '');
+if (empty($config['sync_enabled']) || $REMOTE_URL === '' || $API_KEY === '') {
+    die("Sincronización entre servidores desactivada o sin configurar en sync_panel.php.\n");
+}
 
 echo "--- SINCRONIZACIÓN SUCURSAL #$MI_SUCURSAL_ID (" . date('H:i:s') . ") ---\n";
 
-// 1. CHEQUEO DE INTERNET (Ping ligero)
-if (!check_internet()) {
-    die("⚠️ Modo Offline: No hay conexión a internet.\n");
-}
+// Las peticiones al destino configurado comprueban su disponibilidad.
+// Un servidor dentro de la LAN no necesita que Google sea accesible.
 
 try {
     // =======================================================================
@@ -205,13 +215,5 @@ function send_request($url, $data = null, $method = 'POST') {
     return json_decode($result, true);
 }
 
-function check_internet() {
-    $connected = @fsockopen("www.google.com", 80); 
-    if ($connected){
-        fclose($connected);
-        return true;
-    }
-    return false;
-}
 ?>
 

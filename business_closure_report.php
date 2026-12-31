@@ -781,7 +781,7 @@ $resumenTexto = implode("\n", $resumenTextoLineas);
     <link rel="stylesheet" href="assets/css/all.min.css">
     <?php require_once __DIR__ . '/theme.php'; ?>
     <link rel="stylesheet" href="assets/css/inventory-suite.css">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="assets/js/chart.umd.js"></script>
     <style>
         .table thead th { white-space: nowrap; }
         .kpi-card { border: none; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }

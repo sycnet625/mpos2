@@ -39,6 +39,8 @@ function bot_clone_promo_job(array $job): array {
         'text' => trim((string)($job['text'] ?? '')),
         'banner_images' => array_values(is_array($job['banner_images'] ?? null) ? $job['banner_images'] : []),
         'outro_text' => trim((string)($job['outro_text'] ?? '')),
+        'my_group_mode' => !empty($job['my_group_mode']),
+        'include_reservables' => $job['include_reservables'] ?? true,
         'targets' => array_values(is_array($job['targets'] ?? null) ? $job['targets'] : []),
         'products' => array_values(is_array($job['products'] ?? null) ? $job['products'] : []),
         'min_seconds' => max(60, min(180, (int)($job['min_seconds'] ?? 60))),
@@ -121,12 +123,19 @@ function bot_write_json_file(string $file, array $data): bool {
 }
 
 function bot_enqueue_bridge_job(array $job): bool {
+    return bot_enqueue_bridge_jobs([$job]);
+}
+
+function bot_enqueue_bridge_jobs(array $jobs): bool {
+    if (!$jobs) return false;
     $queue = bot_repo_read('bridge_outbox_file', ['jobs' => []]);
     $queue['jobs'] = is_array($queue['jobs'] ?? null) ? $queue['jobs'] : [];
-    $job['id'] = trim((string)($job['id'] ?? ('out_' . date('Ymd_His') . '_' . bin2hex(random_bytes(3)))));
-    $job['created_at'] = $job['created_at'] ?? date('c');
-    $job['status'] = $job['status'] ?? 'queued';
-    $queue['jobs'][] = $job;
+    foreach ($jobs as $job) {
+        $job['id'] = trim((string)($job['id'] ?? ('out_' . date('Ymd_His') . '_' . bin2hex(random_bytes(3)))));
+        $job['created_at'] = $job['created_at'] ?? date('c');
+        $job['status'] = $job['status'] ?? 'queued';
+        $queue['jobs'][] = $job;
+    }
     return bot_repo_write('bridge_outbox_file', $queue);
 }
 
@@ -179,7 +188,7 @@ function bot_catalog_for_campaigns(PDO $pdo, array $config): array {
     return $st->fetchAll(PDO::FETCH_ASSOC) ?: [];
 }
 
-function bot_my_group_campaign_payload(PDO $pdo, array $config): array {
+function bot_my_group_campaign_payload(PDO $pdo, array $config, bool $includeReservables = true): array {
     $rows = bot_catalog_for_campaigns($pdo, $config);
     $products = [];
     $reservables = [];
@@ -190,6 +199,7 @@ function bot_my_group_campaign_payload(PDO $pdo, array $config): array {
         $price = (float)($r['precio'] ?? 0);
         $stock = (float)($r['stock_total'] ?? 0);
         $isReservable = !empty($r['es_reservable']);
+        if ($isReservable && !$includeReservables) continue;
         if ($stock > 0) {
             $products[] = [
                 'id' => $sku,

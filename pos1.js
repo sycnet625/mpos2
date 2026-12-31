@@ -1,5 +1,5 @@
 // ARCHIVO: /var/www/palweb/api/pos.js
-// VERSION: 3.2 - Sistema Offline Completo
+// VERSIÓN POS: 2.93 - Sistema offline
 
 const POS_STORAGE_SCOPE = window.POS_STORAGE_SCOPE || 'e1_s1_a1_c0';
 const CACHE_KEY = 'products_cache_v2_' + POS_STORAGE_SCOPE;
@@ -7,6 +7,7 @@ const QUEUE_KEY = 'pos_pending_sales_' + POS_STORAGE_SCOPE;
 const CACHE_DURATION = 5 * 60 * 1000;
 const PARKED_ORDERS_KEY = 'pos_parked_orders_' + POS_STORAGE_SCOPE;
 const CART_STATE_KEY = 'pos_cart_state_' + POS_STORAGE_SCOPE;
+const CASH_SESSION_KEY = 'pos_cash_session_' + POS_STORAGE_SCOPE;
 const LAST_PAYMENT_KEY = 'pos_last_payment_' + POS_STORAGE_SCOPE;
 const CATALOG_SYNC_KEY = 'pos_catalog_sync_' + POS_STORAGE_SCOPE;
 let offlineSyncInProgress = false;
@@ -27,10 +28,14 @@ function getPosJsonHeaders(extra = {}) {
     return Object.assign({ 'Content-Type': 'application/json' }, extra || {});
 }
 
-async function ensurePosCsrfToken(forceRefresh = false) {
-    if (!navigator.onLine) {
-        return !!window.POS_CSRF_TOKEN_VALUE;
-    }
+// La disponibilidad depende del servidor LAN, no del acceso a internet del equipo.
+function posServerAvailable() {
+    const monitor = window.connectionMonitor;
+    if (!monitor || (!monitor.lastOkAt && !monitor.consecutiveFailures)) return true;
+    return monitor.isOnline === true;
+}
+
+async function ensurePosCsrfToken(forceRefresh = false, throwOnFailure = false) {
 
     if (!forceRefresh && typeof window.POS_CSRF_TOKEN_VALUE === 'string' && window.POS_CSRF_TOKEN_VALUE.length >= 32) {
         return true;
@@ -45,12 +50,28 @@ async function ensurePosCsrfToken(forceRefresh = false) {
                 ? window.posFetchTimeoutSignal(10000)
                 : undefined
         });
-        const data = await resp.json();
-        if (data && data.status === 'success' && typeof data.csrf_token === 'string' && data.csrf_token.length >= 32) {
+        const data = await resp.json().catch(() => {
+            throw Object.assign(new Error('Respuesta CSRF no válida'), {
+                authKind: resp.status >= 400 && resp.status < 500 && resp.status !== 408 ? 'credentials' : 'network',
+                httpStatus: resp.status
+            });
+        });
+        if (resp.ok && data && data.status === 'success' && typeof data.csrf_token === 'string' && data.csrf_token.length >= 32) {
             window.POS_CSRF_TOKEN_VALUE = data.csrf_token;
             return true;
         }
-    } catch (e) {}
+        if (throwOnFailure) {
+            throw Object.assign(new Error(data?.msg || 'No se pudo obtener el token CSRF'), {
+                authKind: resp.status >= 500 || resp.status === 408 || data?.offline === true ? 'network' : 'credentials',
+                httpStatus: resp.status
+            });
+        }
+    } catch (e) {
+        if (throwOnFailure) {
+            if (!e.authKind) e.authKind = 'network';
+            throw e;
+        }
+    }
 
     return false;
 }
@@ -247,7 +268,7 @@ const Synth = {
 // NOTIFICACIONES (Toasts)
 // ==========================================
 function escHtml(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function showToast(msg, type = 'success') {
@@ -291,6 +312,10 @@ const PIN_LOCKOUT_MS   = 30000;   // 30 segundos de bloqueo
 let pinLockedUntil  = 0;          // timestamp de fin de bloqueo
 let pinLockInterval = null;       // interval del countdown
 let inactivityTimer = null;       // timer de auto-logout
+let posServerLockPromise = Promise.resolve();
+let posTerminalLocked = true;
+let posLastLocalActivityAt = Date.now();
+let posLastServerActivityAt = 0;
 const INACTIVITY_MS = 15 * 60 * 1000; // 15 minutos de inactividad
 let pinEntryMode = 'overlay';
 let pendingSessionRetry = null;
@@ -322,8 +347,8 @@ function updateAuthModeBadge(mode) {
     const offline = mode === 'offline';
     badge.className = 'badge px-2 ' + (offline ? 'bg-warning text-dark' : 'bg-info text-dark');
     badge.innerHTML = offline
-        ? '<i class="fas fa-cloud-slash"></i> SESIÓN OFFLINE'
-        : '<i class="fas fa-shield-alt"></i> SESIÓN ONLINE';
+        ? '<i class="fas fa-cloud-slash"></i> OFFLINE'
+        : '<i class="fas fa-shield-alt"></i> ONLINE';
     badge.title = offline
         ? 'PIN validado localmente; las operaciones pendientes se sincronizarán al recuperar la conexión.'
         : 'PIN validado por el servidor.';
@@ -362,29 +387,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const initialSearch = document.getElementById('searchInput');
     if (initialSearch) initialSearch.value = '';
     
-    setTimeout(() => {
-        if (typeof window.initPOSOffline === 'function') {
-            window.initPOSOffline().catch(() => {});
-        }
-    }, 300);
-    
-    if (typeof PRODUCTS_DATA !== 'undefined' && Array.isArray(PRODUCTS_DATA) && PRODUCTS_DATA.length > 0) {
-        console.log('Cargando ' + PRODUCTS_DATA.length + ' productos desde servidor...');
-        window.productsDB = PRODUCTS_DATA;
-        productsDB = window.productsDB;
-        saveToCache(productsDB);
-        if (window.posCache && typeof window.posCache.saveProducts === 'function' && window.posCache.db) {
-            window.posCache.saveProducts(productsDB).catch(() => {});
-        }
-        recalculateCartPrices();
-        renderProducts('all');
-    } else {
-        console.log('PRODUCTS_DATA vacio, cargando desde cache...');
-        loadFromCacheOrRefresh();
-    }
+    initializeProductCatalog().catch(error => console.warn('No se pudo iniciar el catálogo local:', error));
     
     updatePinDisplay();
     startPosClock();
+    updateCatalogSyncIndicator();
     document.addEventListener('keydown', handleHotkeys);
     document.addEventListener('keydown', handleBarcodeScanner);
     document.body.addEventListener('click', () => { if(audioCtx.state === 'suspended') audioCtx.resume(); }, {once:true});
@@ -408,6 +415,8 @@ document.addEventListener('DOMContentLoaded', () => {
     updateOnlineStatus();
     syncStockFilterUI();
     setInterval(updateSyncKeypadButton, 5000);
+    setInterval(sendPosSessionActivity, 60000);
+    setInterval(() => { if (posServerAvailable()) syncAllPending(); }, 30000);
 });
 
 // ==========================================
@@ -418,6 +427,21 @@ function updateOnlineStatus() {
     const btnSync = document.getElementById('btnSync');
     const legacyQueue = readStorageArray(QUEUE_KEY);
     let pendingCount = legacyQueue.length;
+
+    const lanServerLabels = document.querySelectorAll('[data-lan-server]');
+    if (lanServerLabels.length) {
+        const monitor = window.connectionMonitor;
+        let state = 'Comprobando el servidor';
+        if (monitor?.lastOkAt && monitor.isOnline) {
+            state = 'Servidor disponible';
+        } else if (monitor?.lastError && !monitor.isOnline) {
+            state = 'Sin conexión con el servidor';
+        }
+        const label = state + ' · ' + window.location.host;
+        lanServerLabels.forEach(element => {
+            if (element.textContent !== label) element.textContent = label;
+        });
+    }
     
     if (typeof window.connectionMonitor !== 'undefined') {
         const monitor = window.connectionMonitor;
@@ -435,7 +459,7 @@ function updateOnlineStatus() {
             if(badge) { badge.className = 'badge bg-danger'; badge.innerHTML = '🐌 ' + latency + 'ms'; }
         }
     } else {
-        if (navigator.onLine) {
+        if (posServerAvailable()) {
             if(badge) { badge.className = 'badge bg-success'; badge.innerHTML = '🚀 ON'; }
         } else {
             if(badge) { badge.className = 'badge bg-danger'; badge.innerHTML = '🔌 OFF'; }
@@ -444,7 +468,7 @@ function updateOnlineStatus() {
     
     const canSync = typeof window.connectionMonitor !== 'undefined'
         ? window.connectionMonitor.isOnline
-        : navigator.onLine;
+        : posServerAvailable();
     if (canSync && pendingCount > 0) {
         if(btnSync) { btnSync.classList.remove('d-none'); btnSync.innerHTML = '<i class="fas fa-sync"></i> ' + pendingCount; }
     } else {
@@ -465,7 +489,7 @@ async function updateSyncKeypadButton() {
     if (typeof window.posCache !== 'undefined' && typeof window.posCache.getPendingSales === 'function') {
         try {
             const idbPending = await window.posCache.getPendingSales();
-            pendingCount += idbPending.length;
+            pendingCount += idbPending.filter(s => !s.uuid || !legacyQueue.some(l => l.uuid === s.uuid)).length;
         } catch(e) {}
     }
     
@@ -480,6 +504,7 @@ async function updateSyncKeypadButton() {
         btn.innerHTML = '<i class="fas fa-check-circle"></i> 0';
         btn.title = 'No hay ventas pendientes';
     }
+    if (typeof window.PosAppearance?.updateSync === 'function') window.PosAppearance.updateSync(pendingCount);
 }
 
 function pendingSyncReadLegacyQueue() {
@@ -487,6 +512,55 @@ function pendingSyncReadLegacyQueue() {
         const value = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
         return Array.isArray(value) ? value : [];
     } catch (e) { return []; }
+}
+
+const SYNC_CONFLICT_KEY = 'pos_sync_conflicts_' + POS_STORAGE_SCOPE;
+function readSyncConflicts() {
+    try { return JSON.parse(localStorage.getItem(SYNC_CONFLICT_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
+function saveSyncConflicts(conflicts) {
+    try { localStorage.setItem(SYNC_CONFLICT_KEY, JSON.stringify(conflicts)); } catch (e) { console.error('No se pudo guardar el conflicto:', e); }
+}
+function clearSyncConflict(uuid) {
+    if (!uuid) return;
+    const conflicts = readSyncConflicts();
+    delete conflicts[uuid];
+    saveSyncConflicts(conflicts);
+}
+
+async function reversePendingSale(sale) {
+    if (!sale.uuid) return alert('Este ticket no tiene referencia. No se puede comprobar si ya fue registrado.');
+    if (offlineSyncInProgress) return alert('Espere a que termine la sincronización.');
+    if (!posServerAvailable()) return alert('Conecte el POS al servidor para comprobar que el ticket no esté registrado antes de revertirlo.');
+    if (!confirm('¿Revertir este ticket pendiente? Se eliminará de este equipo y dejará de intentarse su envío. Verifique también el cobro al cliente.')) return;
+    const motivo = prompt('Indique el motivo de la reversión (requiere supervisor o administrador):');
+    if (!motivo || !motivo.trim()) return;
+    offlineSyncInProgress = true;
+    try {
+        if (!await ensurePosCsrfToken(true)) throw new Error('Inicie sesión para comprobar el ticket.');
+        const response = await fetch('pos_save.php', {
+            method: 'POST', headers: getPosJsonHeaders(),
+            body: JSON.stringify({action: 'consultar_venta_pendiente', uuid: sale.uuid})
+        });
+        const result = await response.json();
+        if (!response.ok || result.status !== 'success') throw new Error(result.msg || 'No se pudo comprobar el ticket en el servidor.');
+        if (result.registrada) throw new Error('El ticket ya está registrado en el servidor (venta #' + result.id + '). Sincronice para retirar la copia pendiente; no se puede revertir desde aquí.');
+        const auth = await fetch('pos_save.php', {method: 'POST', headers: getPosJsonHeaders(), body: JSON.stringify({action: 'autorizar_reversion_pendiente', uuid: sale.uuid, motivo: motivo.trim()})});
+        const authorization = await auth.json();
+        if (!auth.ok || authorization.status !== 'success') throw new Error(authorization.msg || 'No se autorizó la reversión.');
+        if (!window.posCache || !window.posCache.db) throw new Error('La base local no está disponible. No se eliminó el ticket.');
+        const copies = await window.posCache.getPendingSales();
+        for (const copy of copies.filter(item => item.uuid === sale.uuid)) await window.posCache.markSaleSynced(copy.id);
+        const queue = readStorageArray(QUEUE_KEY);
+        localStorage.setItem(QUEUE_KEY, JSON.stringify(queue.filter(item => item.uuid !== sale.uuid)));
+        try { if (window.PalWebNative && window.PalWebNative.saleSynced) window.PalWebNative.saleSynced(sale.uuid); } catch (e) { console.warn(e); }
+        clearSyncConflict(sale.uuid);
+        await refreshProductStock((sale.items || []).map(item => item.id), { allowFullRefresh: true });
+        alert('Ticket revertido en este equipo. Revise el cobro al cliente.');
+        await refreshPendingSyncPanel();
+        updateOnlineStatus();
+    } catch (e) { alert('No se pudo revertir el ticket: ' + (e.message || e)); }
+    finally { offlineSyncInProgress = false; }
 }
 
 function collectSaleStockCodes(target, sale, response) {
@@ -501,6 +575,51 @@ function collectSaleStockCodes(target, sale, response) {
     });
 }
 
+// La copia contiene datos de tickets y debe guardarse en un lugar privado.
+async function getAllPendingSales() {
+    const legacy = pendingSyncReadLegacyQueue();
+    const idb = window.posCache && window.posCache.db ? await window.posCache.getPendingSales() : [];
+    return [...legacy, ...idb.filter(s => !s.uuid || !legacy.some(l => l.uuid === s.uuid))];
+}
+async function exportPendingSales() {
+    try {
+        const sales = await getAllPendingSales();
+        if (!sales.length) return alert('No hay ventas pendientes para respaldar.');
+        const data = {formato: 'palweb-ventas-pendientes-v1', contexto: window.POS_ACTIVE_CONTEXT, fecha: new Date().toISOString(), ventas: sales};
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'}));
+        const link = document.createElement('a'); link.href = url; link.download = 'ventas-pendientes-' + Date.now() + '.json'; link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        alert('Copia descargada. Contiene datos de tickets: guárdela en un lugar privado.');
+    } catch (e) { alert('No se pudo crear la copia: ' + (e.message || e)); }
+}
+async function importPendingSales(input) {
+    try {
+        const file = input.files && input.files[0]; if (!file) return;
+        if (file.size > 10 * 1024 * 1024) throw new Error('El archivo es demasiado grande.');
+        const data = JSON.parse(await file.text());
+        const ctx = window.POS_ACTIVE_CONTEXT || {};
+        if (data.formato !== 'palweb-ventas-pendientes-v1' || !Array.isArray(data.ventas) || !data.contexto) throw new Error('La copia no tiene un formato válido.');
+        for (const k of ['id_empresa', 'id_sucursal', 'id_almacen']) if (Number(data.contexto[k]) !== Number(ctx[k])) throw new Error('La copia pertenece a otra empresa, sucursal o almacén.');
+        if (!window.posCache || !window.posCache.db) throw new Error('La base local no está disponible.');
+        const existing = new Set((await getAllPendingSales()).map(s => s.uuid));
+        let restored = 0;
+        for (const sale of data.ventas) {
+            if (!sale || typeof sale.uuid !== 'string' || !sale.uuid || !Array.isArray(sale.items) || !sale.items.length || !Number.isFinite(Number(sale.total))) throw new Error('La copia contiene un ticket inválido. Recuperados hasta ahora: ' + restored);
+            if (existing.has(sale.uuid)) continue;
+            const copy = {...sale}; delete copy.id; delete copy.synced;
+            await window.posCache.saveOfflineSale(copy); existing.add(sale.uuid); restored++;
+        }
+        alert('Tickets recuperados: ' + restored + '. Se comprobarán con el servidor al sincronizar.');
+        await refreshPendingSyncPanel(); updateOnlineStatus();
+    } catch (e) { alert('No se pudo recuperar la copia: ' + (e.message || e)); }
+    finally { input.value = ''; }
+}
+function updateCatalogSyncIndicator() {
+    const el = document.getElementById('catalogSyncIndicator'); if (!el) return;
+    const stamp = Number(localStorage.getItem(CATALOG_SYNC_KEY) || 0);
+    el.textContent = stamp ? 'Catálogo: ' + new Date(stamp * 1000).toLocaleString() : 'Catálogo: sin fecha';
+}
+
 async function refreshPendingSyncPanel() {
     const status = document.getElementById('pendingSyncStatus');
     const total = document.getElementById('pendingSyncTotal');
@@ -511,19 +630,70 @@ async function refreshPendingSyncPanel() {
     status.textContent = 'Consultando pendientes...';
     const legacy = pendingSyncReadLegacyQueue();
     let idb = [];
+    let readFailed = false;
     if (window.posCache && typeof window.posCache.getPendingSales === 'function') {
-        try { idb = await window.posCache.getPendingSales(); } catch (e) { status.textContent = 'No se pudo leer el almacenamiento local.'; }
+        try { idb = await window.posCache.getPendingSales(); } catch (e) { readFailed = true; }
     }
     const rememberedErrors = Number(sessionStorage.getItem('pos_sync_errors') || 0);
-    const count = legacy.length + idb.length;
+    const sales = [...legacy, ...idb.filter(s => !s.uuid || !legacy.some(l => l.uuid === s.uuid))];
+    const count = sales.length;
+    const conflicts = readSyncConflicts();
+    const list = document.getElementById('pendingSyncList');
+    if (list) {
+        list.replaceChildren();
+        sales.forEach(sale => {
+            const row = document.createElement('div');
+            row.className = 'border rounded p-2 mb-2 small';
+            const date = sale.timestamp ? new Date(Number(sale.timestamp)).toLocaleString() : 'Fecha desconocida';
+            const title = document.createElement('strong');
+            title.textContent = date + ' · $' + Number(sale.total || 0).toFixed(2);
+            const detail = document.createElement('div');
+            detail.textContent = (sale.cliente_nombre || 'Consumidor Final') + ' · ' + (sale.items || []).map(i => (i.name || i.id) + ' × ' + i.qty).join(', ');
+            const reference = document.createElement('div');
+            reference.className = 'text-muted';
+            reference.textContent = 'Referencia: ' + (sale.uuid || 'sin referencia');
+            const state = document.createElement('div');
+            state.className = 'fw-bold ' + (sale.uuid && conflicts[sale.uuid] ? 'text-danger' : 'text-warning');
+            state.textContent = sale.uuid && conflicts[sale.uuid] ? 'Requiere atención' : (offlineSyncInProgress ? 'Sincronización en curso' : 'Guardada en este equipo · pendiente de envío');
+            row.append(title, detail, reference, state);
+            if (sale.uuid && conflicts[sale.uuid]) {
+                const error = document.createElement('div');
+                error.className = 'alert alert-danger p-2 mt-2 mb-2';
+                error.textContent = conflicts[sale.uuid];
+                const help = document.createElement('div');
+                help.className = 'mb-2';
+                help.textContent = /stock insuficiente/i.test(String(conflicts[sale.uuid])) ? 'Revise las cantidades y existencias indicadas; actualice el inventario y reintente. Para descartar el ticket se necesita un supervisor.' : 'Revise el motivo y reintente. Para descartar el ticket se necesita un supervisor.';
+                const retry = document.createElement('button');
+                retry.type = 'button'; retry.className = 'btn btn-warning btn-sm me-2';
+                retry.textContent = 'Reintentar'; retry.onclick = () => syncManual();
+                const reverse = document.createElement('button');
+                reverse.type = 'button'; reverse.className = 'btn btn-outline-danger btn-sm';
+                reverse.textContent = 'Revertir ticket'; reverse.onclick = () => reversePendingSale(sale);
+                row.append(error, help, retry, reverse);
+            }
+            list.appendChild(row);
+        });
+    }
     if (total) total.textContent = count;
-    if (errors) errors.textContent = rememberedErrors;
+    if (errors) errors.textContent = count
+        ? Math.max(rememberedErrors, sales.filter(sale => sale.uuid && conflicts[sale.uuid]).length)
+        : 0;
     if (sources) sources.textContent = `LocalStorage: ${legacy.length} · Base local: ${idb.length}`;
+    const storage = document.getElementById('pendingSyncStorage');
+    if (storage && navigator.storage && navigator.storage.estimate) {
+        try { const info = await navigator.storage.estimate(); const remaining = Math.max(0, (info.quota || 0) - (info.usage || 0));
+            const persisted = navigator.storage.persisted ? await navigator.storage.persisted() : false;
+            storage.textContent = 'Espacio disponible aproximado: ' + (remaining / 1048576).toFixed(1) + ' MB · ' + (persisted ? 'almacenamiento persistente' : 'persistencia no garantizada');
+        } catch (e) { storage.textContent = 'No se pudo comprobar el espacio disponible.'; }
+    }
     if (last) {
         const stamp = sessionStorage.getItem('pos_sync_last') || localStorage.getItem('pos_last_sync');
-        last.textContent = stamp ? 'Última actividad: ' + new Date(Number(stamp)).toLocaleString() : 'Sin sincronizaciones en esta sesión.';
+        let confirmed = null; try { confirmed = JSON.parse(localStorage.getItem('pos_last_confirmed_sync_' + POS_STORAGE_SCOPE) || 'null'); } catch (e) {}
+        last.textContent = (stamp ? 'Última actividad: ' + new Date(Number(stamp)).toLocaleString() : 'Sin sincronizaciones en esta sesión.') + (confirmed ? ' · Última confirmación: ' + confirmed.count + ' venta(s), ' + new Date(confirmed.timestamp).toLocaleString() : '');
     }
-    status.textContent = count ? 'Hay ventas esperando confirmación del servidor.' : 'No hay ventas pendientes.';
+    const times = sales.map(s => Number(s.timestamp)).filter(t => Number.isFinite(t) && t > 0);
+    status.textContent = count ? 'Hay ventas esperando confirmación del servidor.' + (times.length ? ' Más antigua: ' + new Date(Math.min(...times)).toLocaleString() : '') : 'No hay ventas pendientes.';
+    if (readFailed) status.textContent = 'No se pudo leer la base local. El total visible puede estar incompleto.';
     const run = document.getElementById('pendingSyncRunBtn');
     if (run) run.disabled = count === 0;
     await updateSyncKeypadButton();
@@ -536,88 +706,41 @@ function openPendingSyncPanel() {
     refreshPendingSyncPanel();
 }
 
-async function syncOfflineQueue() {
-    if (offlineSyncInProgress) return;
-    offlineSyncInProgress = true;
-    if (!navigator.onLine) {
-        offlineSyncInProgress = false;
-        return showToast("Sin internet", "error");
-    }
-    if (!await ensurePosCsrfToken(true)) {
-        offlineSyncInProgress = false;
-        openSessionLoginModal('Inicio de sesion requerido para sincronizar ventas offline.', () => syncOfflineQueue());
-        return showToast('Sin sesion valida para sincronizar', 'warning');
-    }
-    
-    const queue = readStorageArray(QUEUE_KEY);
-    if (queue.length === 0) {
-        offlineSyncInProgress = false;
-        return;
-    }
-    
-    const btn = document.getElementById('btnSync'); 
-    if(btn) btn.innerHTML = '<i class="fas fa-spin fa-spinner"></i>';
-    
-    const failedQueue = []; 
-    let syncedCount = 0;
-    const syncedStockCodes = new Set();
-    
-    for (const sale of queue) {
-        try {
-            const resp = await fetch('pos_save.php', { 
-                method: 'POST', 
-                headers: getPosJsonHeaders(), 
-                body: JSON.stringify(sale) 
-            });
-            const res = await resp.json();
-            if (res.status === 'success') {
-                notifyOvernightCashSession(res);
-                syncedCount++;
-                collectSaleStockCodes(syncedStockCodes, sale, res);
-                try { if (window.PalWebNative && sale.uuid) window.PalWebNative.saleSynced(sale.uuid); } catch (e) {}
-            } else {
-                if (await handleSessionAuthFailure(res, () => syncOfflineQueue(), 'Inicio de sesion requerido para sincronizar ventas offline.')) {
-                    failedQueue.push(sale);
-                    break;
-                }
-                failedQueue.push(sale);
-            }
-        } catch (e) { 
-            failedQueue.push(sale); 
-        }
-    }
-    
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(failedQueue));
-    if (syncedStockCodes.size > 0) {
-        await refreshProductStock([...syncedStockCodes], { allowFullRefresh: true });
-    }
-    updateOnlineStatus();
-    
-    if (syncedCount > 0) { 
-        showToast(syncedCount + ' ventas sincronizadas', 'success'); 
-        Synth.tada(); 
-    }
-    if (btn) btn.innerHTML = '<i class="fas fa-sync"></i>';
-    offlineSyncInProgress = false;
-}
+async function syncOfflineQueue() { return syncManual(); }
 
 async function syncAllPending() {
     if (offlineSyncInProgress) return { synced: 0, errors: 0, busy: true };
+    if (!posServerAvailable()) return { synced: 0, errors: 1, offline: true };
     offlineSyncInProgress = true;
-    if (!navigator.onLine) {
+    try {
+        return await processPendingSales();
+    } catch (error) {
+        console.error('No se pudo completar la sincronización local:', error);
+        return { synced: 0, errors: 1, storageError: true };
+    } finally {
         offlineSyncInProgress = false;
-        return { synced: 0, errors: 1 };
+        if (document.getElementById('pendingSyncModal')?.classList.contains('show')) {
+            await refreshPendingSyncPanel().catch(error => console.error('No se pudo actualizar la cola visible:', error));
+        }
     }
+}
+
+async function processPendingSales() {
+    const initialQueue = readStorageArray(QUEUE_KEY);
+    let initialIdb = [];
+    if (window.posCache && window.posCache.db) initialIdb = await window.posCache.getPendingSales();
+    if (!initialQueue.length && !initialIdb.length) return { synced: 0, errors: 0 };
     if (!await ensurePosCsrfToken(true)) {
-        offlineSyncInProgress = false;
         openSessionLoginModal('Inicio de sesion requerido para sincronizar ventas offline.', () => syncAllPending());
         showToast('Sin sesion valida para sincronizar', 'warning');
-        return { synced: 0, errors: 1 };
+        return { synced: 0, errors: 1, authRequired: true };
     }
     
     let totalSynced = 0;
     let totalErrors = 0;
     const processedSaleUuids = new Set();
+    const attemptedSaleUuids = new Set();
+    const newConflicts = [];
     const syncedStockCodes = new Set();
     
     // localStorage
@@ -625,25 +748,34 @@ async function syncAllPending() {
     if (legacyQueue.length > 0) {
         const failedQueue = [];
         for (const sale of legacyQueue) {
-            if (sale && sale.uuid) processedSaleUuids.add(String(sale.uuid));
+            if (sale && sale.uuid) attemptedSaleUuids.add(String(sale.uuid));
             try {
                 const resp = await fetch('pos_save.php', { 
                     method: 'POST', 
                     headers: getPosJsonHeaders(), 
                     body: JSON.stringify(sale) 
                 });
-            const res = await resp.json();
-                if (res.status === 'success') {
+                const res = await resp.json();
+                if (resp.ok && res.status === 'success') {
                     notifyOvernightCashSession(res);
+                    clearSyncConflict(sale.uuid);
+                    if (sale && sale.uuid) processedSaleUuids.add(String(sale.uuid));
                     totalSynced++;
                     collectSaleStockCodes(syncedStockCodes, sale, res);
                     try { if (window.PalWebNative && sale.uuid) window.PalWebNative.saleSynced(sale.uuid); } catch (e) {}
                 } else {
                     if (await handleSessionAuthFailure(res, () => syncAllPending(), 'Inicio de sesion requerido para sincronizar ventas offline.')) {
                         failedQueue.push(sale);
-                        break;
+                        totalErrors++;
+                        continue;
                     }
                     failedQueue.push(sale);
+                    if (sale.uuid) {
+                        const conflicts = readSyncConflicts();
+                        if (!conflicts[sale.uuid]) newConflicts.push(sale.uuid);
+                        conflicts[sale.uuid] = String(res.msg);
+                        saveSyncConflicts(conflicts);
+                    }
                     totalErrors++;
                 }
             } catch (e) { 
@@ -651,7 +783,10 @@ async function syncAllPending() {
                 totalErrors++;
             }
         }
-        localStorage.setItem(QUEUE_KEY, JSON.stringify(failedQueue));
+        const currentQueue = readStorageArray(QUEUE_KEY);
+        const existingUuids = new Set(legacyQueue.map(s => s && s.uuid).filter(Boolean));
+        const addedDuringSync = currentQueue.filter(s => s && s.uuid && !existingUuids.has(s.uuid));
+        localStorage.setItem(QUEUE_KEY, JSON.stringify([...failedQueue, ...addedDuringSync]));
     }
     
     // IndexedDB
@@ -663,7 +798,7 @@ async function syncAllPending() {
                     await window.posCache.markSaleSynced(sale.id);
                     continue;
                 }
-                if (sale && sale.uuid) processedSaleUuids.add(String(sale.uuid));
+                if (sale && sale.uuid && attemptedSaleUuids.has(String(sale.uuid))) continue;
                 try {
                     const resp = await fetch('pos_save.php', { 
                         method: 'POST', 
@@ -671,15 +806,24 @@ async function syncAllPending() {
                         body: JSON.stringify(sale) 
                     });
                     const res = await resp.json();
-                    if (res.status === 'success') {
+                    if (resp.ok && res.status === 'success') {
                         notifyOvernightCashSession(res);
+                        clearSyncConflict(sale.uuid);
                         await window.posCache.markSaleSynced(sale.id);
+                        if (sale && sale.uuid) processedSaleUuids.add(String(sale.uuid));
                         collectSaleStockCodes(syncedStockCodes, sale, res);
                         try { if (window.PalWebNative && sale.uuid) window.PalWebNative.saleSynced(sale.uuid); } catch (e) {}
                         totalSynced++;
                     } else {
                         if (await handleSessionAuthFailure(res, () => syncAllPending(), 'Inicio de sesion requerido para sincronizar ventas offline.')) {
+                            totalErrors++;
                             break;
+                        }
+                        if (sale.uuid) {
+                            const conflicts = readSyncConflicts();
+                            if (!conflicts[sale.uuid]) newConflicts.push(sale.uuid);
+                            conflicts[sale.uuid] = String(res.msg);
+                            saveSyncConflicts(conflicts);
                         }
                         totalErrors++;
                     }
@@ -689,6 +833,7 @@ async function syncAllPending() {
             }
         } catch(e) {
             console.error('Error sincronizando IndexedDB:', e);
+            totalErrors++;
         }
     }
 
@@ -697,6 +842,7 @@ async function syncAllPending() {
     }
     
     if (totalSynced > 0) {
+        try { localStorage.setItem('pos_last_confirmed_sync_' + POS_STORAGE_SCOPE, JSON.stringify({count: totalSynced, timestamp: Date.now()})); } catch (e) {}
         showToast(totalSynced + ' ventas sincronizadas', 'success');
         Synth.tada();
     }
@@ -704,36 +850,75 @@ async function syncAllPending() {
     updateOnlineStatus();
     sessionStorage.setItem('pos_sync_last', String(Date.now()));
     sessionStorage.setItem('pos_sync_errors', String(totalErrors));
-    offlineSyncInProgress = false;
+    if (newConflicts.length) {
+        const conflicts = readSyncConflicts();
+        alert('Tickets que requieren atención:\n\n' + newConflicts.map(uuid => uuid + ': ' + (conflicts[uuid] || 'Stock insuficiente')).join('\n\n') + '\n\nRevise cada ticket en Sincronización.');
+        openPendingSyncPanel();
+    }
     return { synced: totalSynced, errors: totalErrors };
 }
 
 async function syncManual() {
+    const attempt = document.getElementById('pendingSyncAttempt');
+    if (window.connectionMonitor && typeof window.connectionMonitor.checkConnection === 'function') {
+        await window.connectionMonitor.checkConnection();
+    }
     const btn = document.getElementById('btnSyncKeypad');
     if (btn) {
         btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
         btn.disabled = true;
     }
     
-    if (!navigator.onLine) {
-        showToast('Sin conexion a internet', 'error');
+    if (!posServerAvailable()) {
+        showToast('Sin conexión al servidor local', 'error');
+        if (attempt) attempt.textContent = 'Sin conexión con el servidor. Los tickets permanecen en la cola.';
         Synth.error();
         updateSyncKeypadButton();
         return;
     }
     
     const result = await syncAllPending();
-    const status = document.getElementById('pendingSyncStatus');
-    if (status && result) status.textContent = result.errors
-        ? `Sincronizadas: ${result.synced}. Errores: ${result.errors}.`
-        : `Sincronización completada: ${result.synced} ventas.`;
     await refreshPendingSyncPanel();
+    if (attempt) {
+        if (result.busy) attempt.textContent = 'Ya hay una sincronización en curso.';
+        else if (result.authRequired) attempt.textContent = 'Inicie sesión para enviar los tickets pendientes.';
+        else if (result.storageError) attempt.textContent = 'No se pudo completar la sincronización local. Revise la cola y reintente.';
+        else if (result.offline) attempt.textContent = 'Sin conexión con el servidor. Los tickets permanecen en la cola.';
+        else attempt.textContent = `Sincronizadas: ${result.synced}. Errores: ${result.errors}.`;
+    }
     updateSyncKeypadButton();
 }
 
 // ==========================================
 // GESTION DE PRODUCTOS Y CACHE
 // ==========================================
+async function initializeProductCatalog() {
+    if (typeof window.initPOSOffline === 'function') await window.initPOSOffline();
+    let cached = null;
+    try {
+        const data = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null')?.data;
+        if (Array.isArray(data) && data.length) cached = data;
+    } catch (e) {}
+    if (!cached && window.posCache?.db) {
+        try {
+            const data = await window.posCache.getProducts();
+            if (Array.isArray(data) && data.length) cached = data;
+        } catch (e) {}
+    }
+    // El HTML también puede venir del SW. No sustituir con él un catálogo local
+    // más reciente ni reponer las existencias ya descontadas por ventas offline.
+    const embedded = typeof PRODUCTS_DATA !== 'undefined' && Array.isArray(PRODUCTS_DATA) ? PRODUCTS_DATA : [];
+    productsDB = cached || embedded;
+    window.productsDB = productsDB;
+    if (!cached && embedded.length) {
+        saveToCache(productsDB);
+        if (window.posCache?.db) await window.posCache.saveProducts(productsDB).catch(() => {});
+    }
+    recalculateCartPrices();
+    renderProducts('all');
+    if (posServerAvailable()) await refreshProducts();
+}
+
 function loadFromCacheOrRefresh() {
     const cached = localStorage.getItem(CACHE_KEY);
     if (cached) {
@@ -809,6 +994,7 @@ async function refreshProducts(almId = null, forceFull = false) {
             window.productsDB = Array.from(merged.values());
             productsDB = window.productsDB;
             localStorage.setItem(CATALOG_SYNC_KEY, String(result.timestamp || Math.floor(Date.now() / 1000)));
+            updateCatalogSyncIndicator();
             saveToCache(window.productsDB);
             
             if (typeof window.posCache !== 'undefined' && window.posCache.saveProducts) {
@@ -847,7 +1033,7 @@ async function refreshProducts(almId = null, forceFull = false) {
 let productStockRefreshSequence = 0;
 
 async function refreshProductStock(codes, options = {}) {
-    if (!navigator.onLine || !Array.isArray(codes) || codes.length === 0) return false;
+    if (!posServerAvailable() || !Array.isArray(codes) || codes.length === 0) return false;
     const uniqueCodes = [...new Set(codes.map(code => String(code || '').trim()).filter(Boolean))];
     if (uniqueCodes.length === 0) return false;
     const requestSequence = ++productStockRefreshSequence;
@@ -1060,7 +1246,7 @@ function updatePinDisplay() {
 
 function sessionErrorNeedsLogin(message) {
     const msg = String(message || '').toLowerCase();
-    return /sesion requerida|sesion invalida|no autenticado|no autorizado|csrf/.test(msg);
+    return /sesion requerida|sesion invalida|sesion caducada|sesion expirada|no autenticado|no autorizado|csrf/.test(msg);
 }
 
 function closeSessionLoginModal() {
@@ -1108,12 +1294,14 @@ async function verifyPin() {
     // Bloqueo activo: ignorar intentos
     if (Date.now() < pinLockedUntil || pinLoginInProgress) return;
     if (enteredPin.length < 4) return;
+    setPinLoginBusy(true, 'Preparando acceso…');
+    // El bloqueo anterior debe terminar antes de crear otra sesión PHP.
+    if (typeof posServerLockPromise !== 'undefined') await posServerLockPromise;
 
     let loginSuccess = false;
-    let allowOfflineLogin = !navigator.onLine;
+    let allowOfflineLogin = false;
     let loginMode = 'offline';
-    let loginFailureKind = allowOfflineLogin ? 'network' : '';
-    let realOnline = navigator.onLine;
+    let loginFailureKind = '';
     let cajeroRol    = 'cajero';
     let loginContext = null;
     // Contexto con el que se abrió esta página, antes de aplicar el PIN nuevo.
@@ -1123,87 +1311,82 @@ async function verifyPin() {
     setPinLoginBusy(true, 'Verificando conexión…');
     const loginStartedAt = performance.now();
     try {
-        if (navigator.onLine) {
-            // netcheck actualiza el indicador de red, pero no debe bloquear el login:
-            // un ping auxiliar lento no significa que el endpoint de autenticación
-            // esté offline.
-            if (window.connectionMonitor && typeof window.connectionMonitor.checkConnection === 'function') {
-                window.connectionMonitor.checkConnection().catch(() => {});
-            }
+        // El navegador puede indicar desconexión aunque el servidor LAN responda.
+        // La autenticación siempre prueba el endpoint local antes del verificador.
+        if (window.connectionMonitor && typeof window.connectionMonitor.checkConnection === 'function') {
+            window.connectionMonitor.checkConnection().catch(() => {});
+        }
 
-            if (realOnline) {
-                let lastError = null;
-                for (let attempt = 1; attempt <= 2 && !loginSuccess; attempt++) {
-                    try {
-                        setPinLoginBusy(true, attempt === 1 ? 'Conectando con el servidor…' : 'Reintentando conexión…');
-                        const csrfReady = await ensurePosCsrfToken(true);
-                        if (!csrfReady) throw Object.assign(new Error('No se pudo obtener el token CSRF'), { authKind: 'network' });
+        let lastError = null;
+        for (let attempt = 1; attempt <= 2 && !loginSuccess; attempt++) {
+            try {
+                setPinLoginBusy(true, attempt === 1 ? 'Conectando con el servidor…' : 'Reintentando conexión…');
+                const csrfReady = await ensurePosCsrfToken(true, true);
+                if (!csrfReady) throw Object.assign(new Error('No se pudo obtener el token CSRF'), { authKind: 'network' });
 
-                        const resp = await fetch('pos_cash.php?action=login', {
-                            method: 'POST',
-                            credentials: 'same-origin',
-                            cache: 'no-store',
-                            headers: getPosJsonHeaders({ 'Cache-Control': 'no-store', 'Pragma': 'no-cache' }),
-                            body: JSON.stringify({ pin: enteredPin }),
-                            signal: typeof window.posFetchTimeoutSignal === 'function'
-                                ? window.posFetchTimeoutSignal(10000)
-                                : undefined
-                        });
-                        const data = await resp.json().catch(() => ({}));
+                const resp = await fetch('pos_cash.php?action=login', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    cache: 'no-store',
+                    headers: getPosJsonHeaders({ 'Cache-Control': 'no-store', 'Pragma': 'no-cache' }),
+                    body: JSON.stringify({ pin: enteredPin }),
+                    signal: typeof window.posFetchTimeoutSignal === 'function'
+                        ? window.posFetchTimeoutSignal(10000)
+                        : undefined
+                });
+                const data = await resp.json().catch(() => {
+                    throw Object.assign(new Error('Respuesta de autenticación no válida'), {
+                        authKind: resp.status >= 400 && resp.status < 500 && resp.status !== 408 ? 'credentials' : 'network',
+                        httpStatus: resp.status
+                    });
+                });
 
-                        // Un rechazo del servidor (PIN incorrecto, CSRF, etc.) no debe
-                        // convertirse en un login offline autorizado.
-                        if (!resp.ok || data.status !== 'success') {
-                            const error = new Error(data.msg || data.message || 'No se pudo autenticar');
-                            error.authKind = resp.status >= 500 || resp.status === 408 ? 'network' : 'credentials';
-                            error.httpStatus = resp.status;
-                            throw error;
-                        }
-
-                        if (typeof data.csrf_token === 'string' && data.csrf_token.length >= 32) {
-                            window.POS_CSRF_TOKEN_VALUE = data.csrf_token;
-                        }
-                        loginSuccess = true;
-                        loginMode = 'online';
-                        currentCashier = data.cajero;
-                        cajeroRol = data.rol ?? 'cajero';
-                        loginContext = Object.assign({}, data, { serverAuthenticated: true });
-                        logAuthEvent('login_online_ok', { attempt, durationMs: Math.round(performance.now() - loginStartedAt) });
-
-                        // Guardar un verificador local del PIN recién validado, nunca el PIN.
-                        if (typeof window.posCache !== 'undefined' && window.posCache.db &&
-                            typeof window.posCache.rememberAuthenticatedCashier === 'function') {
-                            await window.posCache.rememberAuthenticatedCashier(data, enteredPin).catch(() => {});
-                        }
-                    } catch (e) {
-                        lastError = e;
-                        const retryable = e.authKind === 'network' || e instanceof TypeError ||
-                            e.name === 'AbortError' || e.name === 'TimeoutError';
-                        logAuthEvent('login_online_error', {
-                            attempt,
-                            kind: retryable ? 'network_or_timeout' : 'credentials_or_server',
-                            status: e.httpStatus || 0,
-                            durationMs: Math.round(performance.now() - loginStartedAt)
-                        });
-                        if (!retryable || attempt >= 2) break;
-                        await new Promise(resolve => setTimeout(resolve, 700));
-                    }
+                // Un rechazo del servidor (PIN incorrecto, CSRF, etc.) no debe
+                // convertirse en un login offline autorizado.
+                if (!resp.ok || data.status !== 'success') {
+                    const error = new Error(data.msg || data.message || 'No se pudo autenticar');
+                    error.authKind = resp.status >= 500 || resp.status === 408 || data.offline === true ? 'network' : 'credentials';
+                    error.httpStatus = resp.status;
+                    throw error;
                 }
 
-                if (!loginSuccess && lastError) {
-                    const retryable = lastError.authKind === 'network' || lastError instanceof TypeError ||
-                        lastError.name === 'AbortError' || lastError.name === 'TimeoutError';
-                    // Con navigator.onLine activo, no autorizar desde IndexedDB por
-                    // un fallo puntual del endpoint online. El fallback offline se
-                    // reserva para una desconexión confirmada por el navegador.
-                    allowOfflineLogin = !navigator.onLine && retryable;
-                    loginFailureKind = retryable ? (navigator.onLine ? 'server' : 'network') : 'credentials';
+                if (typeof data.csrf_token === 'string' && data.csrf_token.length >= 32) {
+                    window.POS_CSRF_TOKEN_VALUE = data.csrf_token;
                 }
-            } else {
-                allowOfflineLogin = true;
-                loginFailureKind = 'network';
-                logAuthEvent('login_offline_fallback', { reason: 'real_connectivity_check_failed' });
+                loginSuccess = true;
+                loginMode = 'online';
+                currentCashier = data.cajero;
+                cajeroRol = data.rol ?? 'cajero';
+                loginContext = Object.assign({}, data, { serverAuthenticated: true });
+                logAuthEvent('login_online_ok', { attempt, durationMs: Math.round(performance.now() - loginStartedAt) });
+
+                // Guardar un verificador local del PIN recién validado, nunca el PIN.
+                if (typeof window.posCache !== 'undefined' && window.posCache.db &&
+                    typeof window.posCache.rememberAuthenticatedCashier === 'function') {
+                    await window.posCache.rememberAuthenticatedCashier(data, enteredPin).catch(() => {});
+                }
+            } catch (e) {
+                lastError = e;
+                const retryable = e.authKind === 'network' || e instanceof TypeError ||
+                    e.name === 'AbortError' || e.name === 'TimeoutError';
+                logAuthEvent('login_online_error', {
+                    attempt,
+                    kind: retryable ? 'network_or_timeout' : 'credentials_or_server',
+                    status: e.httpStatus || 0,
+                    durationMs: Math.round(performance.now() - loginStartedAt)
+                });
+                if (!retryable || attempt >= 2) break;
+                await new Promise(resolve => setTimeout(resolve, 700));
             }
+        }
+
+        if (!loginSuccess && lastError) {
+            const retryable = lastError.authKind === 'network' || lastError instanceof TypeError ||
+                lastError.name === 'AbortError' || lastError.name === 'TimeoutError';
+            // El Wi-Fi puede seguir conectado mientras el servidor está caído.
+            // Solo los fallos de disponibilidad permiten verificar el PIN local.
+            allowOfflineLogin = retryable;
+            loginFailureKind = retryable ? 'server' : 'credentials';
         }
     } finally {
         if (!loginSuccess && allowOfflineLogin) {
@@ -1234,19 +1417,28 @@ async function verifyPin() {
 
     // El catálogo y la sesión de servidor no se pueden cambiar de sucursal sin red.
     // No permitir que un PIN offline deje la interfaz apuntando a datos de otra sucursal.
-    if (loginSuccess && !navigator.onLine && loginContext) {
+    if (loginSuccess && loginMode === 'offline' && loginContext) {
         const offlineContextChanged = Number(pageContextBeforeLogin.id_empresa || 0) !== Number(loginContext.id_empresa || 0)
             || Number(pageContextBeforeLogin.id_sucursal || 0) !== Number(loginContext.id_sucursal || 0)
             || Number(pageContextBeforeLogin.id_almacen || 0) !== Number(loginContext.id_almacen || 0);
         if (offlineContextChanged) {
             enteredPin = '';
             updatePinDisplay();
-            showToast('Conéctate a internet para cambiar de sucursal o almacén.', 'error');
+            showToast('Conéctate al servidor para cambiar de sucursal o almacén.', 'error');
             return;
         }
     }
 
     if (loginSuccess) {
+        posTerminalLocked = false;
+        window.POS_SERVER_AUTHENTICATED = loginMode === 'online';
+        posLastLocalActivityAt = Date.now();
+        posLastServerActivityAt = 0;
+        window.POS_APPEARANCE_USER = {
+            id: loginContext?.appearance_id || 'legacy:' + currentCashier,
+            empresa: Number(loginContext?.id_empresa || pageContextBeforeLogin.id_empresa || 1)
+        };
+        if (typeof window.PosAppearance?.setUser === 'function') window.PosAppearance.setUser(window.POS_APPEARANCE_USER);
         updateAuthModeBadge(loginMode);
         const isSessionReauth = pinEntryMode === 'modal';
         currentRole = cajeroRol;
@@ -1290,13 +1482,15 @@ async function verifyPin() {
                 const contextChanged = previousEmpresa !== Number(window.POS_ACTIVE_CONTEXT.id_empresa)
                     || previousSucursal !== Number(window.POS_ACTIVE_CONTEXT.id_sucursal)
                     || previousAlmacen !== Number(window.POS_ACTIVE_CONTEXT.id_almacen);
-                if (contextChanged && navigator.onLine) {
+                if (contextChanged && loginMode === 'online') {
                     // Mantener abierta la sesión del cajero durante la recarga que
                     // aplica el nuevo catálogo y no restaurar un carrito de otra sucursal.
                     try {
                         sessionStorage.removeItem('pos_cart_locked');
                         sessionStorage.setItem('pos_session_reload', JSON.stringify({
                             cajero: currentCashier,
+                            appearanceUser: window.POS_APPEARANCE_USER,
+                            serverAuthenticated: window.POS_SERVER_AUTHENTICATED === true,
                             rol: cajeroRol,
                             cashOpen: false,
                             cashId: null,
@@ -1316,13 +1510,15 @@ async function verifyPin() {
 
                 // Releer productos pasando el almacén como parámetro URL para garantizar
                 // que se usa el correcto incluso si el POST set_almacen no llegó al servidor.
-                if (navigator.onLine) {
+                if (loginMode === 'online') {
                     await refreshProducts(almId || null);
                     // El estado de caja puede pertenecer al PIN/contexto anterior
                     // (por ejemplo, tras cambiar de sucursal sin recargar la página).
                     // Consultar siempre al servidor después del login evita cerrar
                     // una sesión de otra sucursal por usar un cashId obsoleto.
                     await checkCashStatusSilent();
+                } else if (typeof restoreOfflineCashSession === 'function') {
+                    await restoreOfflineCashSession();
                 }
 
                 if (typeof window.setProgressOverlay === 'function') {
@@ -1333,6 +1529,7 @@ async function verifyPin() {
                 applyRoleRestrictions();
                 startInactivityTimer();
                 if (isSessionReauth) {
+                    updateCashierDisplay();
                     closeSessionLoginModal();
                     const retryFn = pendingSessionRetry;
                     pendingSessionRetry = null;
@@ -1360,7 +1557,7 @@ async function verifyPin() {
             ? (ALMACENES_BY_SUCURSAL[sucId] || [])
             : [];
 
-        if (!isSessionReauth && almacenes.length > 1 && typeof window.showAlmacenPicker === 'function') {
+        if (loginMode === 'online' && !isSessionReauth && almacenes.length > 1 && typeof window.showAlmacenPicker === 'function') {
             window.showAlmacenPicker(almacenes, loginContext, finalizarLogin);
         } else {
             await finalizarLogin(loginContext?.id_almacen || null);
@@ -1368,8 +1565,8 @@ async function verifyPin() {
     } else {
         if (loginFailureKind === 'network' || loginFailureKind === 'server') {
             const message = loginFailureKind === 'server'
-                ? 'La conexión está disponible, pero el servidor de login no respondió. Inténtalo de nuevo.'
-                : 'No se pudo contactar al servidor. Verifica la conexión e inténtalo de nuevo.';
+                ? 'El servidor no está disponible y no se pudo validar este PIN en el dispositivo. Se requiere un acceso previo con conexión.'
+                : 'Sin conexión y sin acceso local válido para este PIN. Se requiere un acceso previo con conexión.';
             showToast(message, 'warning');
             logAuthEvent('login_failed', { kind: loginFailureKind, durationMs: Math.round(performance.now() - loginStartedAt) });
             enteredPin = '';
@@ -1437,11 +1634,18 @@ function showPinAttemptDots() {
     dotsEl.textContent = dots.join(' ');
 }
 
+function updateCashierDisplay() {
+    const cashierName = document.getElementById('cashierName');
+    if (cashierName) cashierName.textContent = currentCashier;
+    document.querySelectorAll('[data-pos-user-name]').forEach(element => {
+        element.textContent = currentCashier;
+    });
+}
+
 function unlockPos() {
     const overlay = document.getElementById('pinOverlay');
-    const cashierName = document.getElementById('cashierName');
     if (overlay) overlay.style.display = 'none';
-    if (cashierName) cashierName.innerText = currentCashier;
+    updateCashierDisplay();
     // Limpiar filtro residual (ej. "admin") y recargar lista completa.
     clearSearchAndRefreshProductList(false);
     checkCashStatusSilent();
@@ -1497,20 +1701,47 @@ function startInactivityTimer() {
     inactivityTimer = setTimeout(lockPos, INACTIVITY_MS);
 }
 
-function resetInactivityTimer() {
+function resetInactivityTimer(event) {
+    if (event && !event.isTrusted) return;
+    if (posTerminalLocked) return;
     const overlay = document.getElementById('pinOverlay');
     // Solo resetear si el overlay NO está visible (usuario activo en el POS)
     if (overlay && overlay.style.display !== 'none' && overlay.style.display !== '') return;
     startInactivityTimer();
+    posLastLocalActivityAt = Date.now();
+    sendPosSessionActivity();
+}
+
+async function sendPosSessionActivity() {
+    const now = Date.now();
+    if (posTerminalLocked || window.POS_SERVER_AUTHENTICATED !== true || !posServerAvailable() || now - posLastLocalActivityAt >= 60000 || now - posLastServerActivityAt < 60000) return;
+    posLastServerActivityAt = now;
+    try {
+        const response = await fetch('pos_session_api.php?action=activity', {
+            method: 'POST', credentials: 'same-origin', headers: getPosJsonHeaders(), body: '{}'
+        });
+        if (response.status === 401 || response.status === 403) lockPos();
+    } catch (e) { /* Sin conexión se conserva el carrito y rige el límite del servidor. */ }
 }
 
 function lockPos() {
+    if (!posTerminalLocked) {
+        posTerminalLocked = true;
+        posServerLockPromise = fetch('pos_session_api.php?action=lock', {
+            method: 'POST', credentials: 'same-origin', headers: getPosJsonHeaders(),
+            body: '{}', keepalive: true,
+            signal: window.posFetchTimeoutSignal ? window.posFetchTimeoutSignal(5000) : undefined
+        }).catch(() => {}).finally(() => { window.POS_CSRF_TOKEN_VALUE = ''; });
+    }
     clearTimeout(inactivityTimer);
+    window.POS_SERVER_AUTHENTICATED = false;
     // Preservar carrito en sessionStorage antes de bloquear
     if (cart && cart.length > 0) {
         sessionStorage.setItem('pos_cart_locked', JSON.stringify({ cart, globalDiscountPct }));
     }
     currentCashier = 'Cajero';
+    window.POS_APPEARANCE_USER = null;
+    if (typeof window.PosAppearance?.setUser === 'function') window.PosAppearance.setUser(null);
     currentRole    = 'cajero';
     enteredPin     = '';
     updatePinDisplay();
@@ -1570,44 +1801,73 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 
+function applyCashSessionState(state) {
+    cashOpen = state.open === true;
+    cashId = cashOpen ? Number(state.cashId) : 0;
+    accountingDate = cashOpen ? String(state.accountingDate || '') : '';
+    const btn = document.getElementById('cashBtn');
+    const badge = document.getElementById('cashStatusBadge');
+    const label = cashOpen ? 'ABIERTA #' + cashId + ' (' + accountingDate + ')' : 'CERRADA';
+    if (btn) {
+        btn.classList.toggle('btn-success', cashOpen);
+        btn.classList.toggle('btn-outline-secondary', !cashOpen);
+        btn.innerText = cashOpen ? label : 'ABRIR CAJA';
+    }
+    if (badge) {
+        badge.className = 'cash-status ' + (cashOpen ? 'cash-open' : 'cash-closed') + ' ms-2';
+        badge.style.cssText = 'font-size: 0.7rem; background-color: ' + (cashOpen ? '#28a745' : '#dc3545') + ' !important; color: white !important; padding: 2px 8px; border-radius: 4px;';
+        badge.innerText = label;
+    }
+}
+
+async function persistCashSessionState(state) {
+    try { localStorage.setItem(CASH_SESSION_KEY, JSON.stringify(state)); } catch (e) { /* IndexedDB conserva la segunda copia. */ }
+    if (window.posCache?.db && typeof window.posCache.saveCajaSession === 'function') {
+        try { await window.posCache.saveCajaSession(state); } catch (e) { /* La copia local sigue disponible. */ }
+    }
+}
+
+async function restoreOfflineCashSession() {
+    const candidates = [];
+    try { candidates.push(JSON.parse(localStorage.getItem(CASH_SESSION_KEY) || 'null')); } catch (e) {}
+    if (window.posCache?.db && typeof window.posCache.getCajaSession === 'function') {
+        try { candidates.push(await window.posCache.getCajaSession()); } catch (e) {}
+    }
+    const context = window.POS_ACTIVE_CONTEXT || {};
+    const valid = candidates.filter(state => state && typeof state.open === 'boolean'
+        && (!state.open || Number(state.cashId) > 0)
+        && Number(state.id_empresa) === Number(context.id_empresa)
+        && Number(state.id_sucursal) === Number(context.id_sucursal)
+        && Number(state.id_almacen) === Number(context.id_almacen)
+        && Number(state.timestamp) <= Date.now() + 60000
+        && Date.now() - Number(state.timestamp) < 24 * 60 * 60 * 1000);
+    // Un cierre reciente prevalece sobre cualquier copia anterior de caja abierta.
+    valid.sort((a, b) => Number(b.timestamp) - Number(a.timestamp) || Number(a.open) - Number(b.open));
+    if (!valid.length) return false;
+    applyCashSessionState(valid[0]);
+    return true;
+}
+
 async function checkCashStatusSilent() {
     try {
-        const resp = await fetch('pos_cash.php?action=status');
+        const resp = await fetch('pos_cash.php?action=status', { cache: 'no-store', credentials: 'same-origin' });
         const data = await resp.json();
-        const btn = document.getElementById('cashBtn');
-        const badge = document.getElementById('cashStatusBadge');
-        
-        if (data.status === 'open') {
-            cashOpen = true;
-            cashId = data.data.id;
-            accountingDate = data.data.fecha_contable;
-            const cashLabel = 'ABIERTA #' + cashId + ' (' + accountingDate + ')';
-            if(btn) {
-                btn.classList.remove('btn-outline-secondary');
-                btn.classList.add('btn-success');
-                btn.innerText = cashLabel;
-            }
-            if(badge) {
-                badge.className = 'cash-status cash-open ms-2';
-                badge.style.cssText = 'font-size: 0.7rem; background-color: #28a745 !important; color: white !important; padding: 2px 8px; border-radius: 4px;';
-                badge.innerText = cashLabel;
-            }
-        } else {
-            cashOpen = false;
-            cashId = 0;
-            if(btn) {
-                btn.classList.remove('btn-success');
-                btn.classList.add('btn-outline-secondary');
-                btn.innerText = 'ABRIR CAJA';
-            }
-            if(badge) {
-                badge.className = 'cash-status cash-closed ms-2';
-                badge.style.cssText = 'font-size: 0.7rem; background-color: #dc3545 !important; color: white !important; padding: 2px 8px; border-radius: 4px;';
-                badge.innerText = 'CERRADA';
-            }
+        if (!resp.ok || !['open', 'closed'].includes(data.status)) {
+            if (resp.status >= 500 || data.offline === true) await restoreOfflineCashSession();
+            return;
         }
-    } catch(e) {
-        console.log('No se pudo verificar estado de caja (offline)');
+        const context = window.POS_ACTIVE_CONTEXT || {};
+        const state = {
+            open: data.status === 'open', cashId: Number(data.data?.id || 0),
+            accountingDate: String(data.data?.fecha_contable || ''),
+            id_empresa: Number(context.id_empresa), id_sucursal: Number(context.id_sucursal),
+            id_almacen: Number(context.id_almacen), timestamp: Date.now()
+        };
+        if (state.open && !(state.cashId > 0)) return;
+        applyCashSessionState(state);
+        await persistCashSessionState(state);
+    } catch (e) {
+        await restoreOfflineCashSession();
     }
 }
 
@@ -1745,18 +2005,18 @@ function renderProducts(category, searchTerm) {
         let badgeClass = hasStock ? 'stock-ok' : 'stock-zero';
         let stockDisplay = p.es_servicio == 1 ? '∞' : stock;
         
-        let imgHTML = '<div class="product-img-container" style="background:' + (p.color || '#ccc') + '"><span class="placeholder-text">' + (p.nombre || '??').substring(0,2).toUpperCase() + '</span></div>';
+        let imgHTML = '<div class="product-img-container" style="background:' + (/^#[0-9a-f]{3,8}$/i.test(p.color || '') ? p.color : '#ccc') + '"><span class="placeholder-text">' + escHtml((p.nombre || '??').substring(0,2).toUpperCase()) + '</span></div>';
         if(p.has_image) {
-            const imgV = p.img_version ? '&v=' + p.img_version : '';
+            const imgV = p.img_version ? '&v=' + encodeURIComponent(String(p.img_version)) : '';
             imgHTML = '<div class="product-img-container"><img src="image.php?w=200&code=' + encodeURIComponent(p.codigo) + imgV + '" class="product-img" width="200" height="200" loading="lazy" decoding="async" onerror="this.style.display=\'none\'"></div>';
         }
 
         card.innerHTML = 
             // ID ÚNICO PARA EL BADGE
-            '<div id="stock-badge-' + p.codigo + '" class="stock-badge ' + badgeClass + '">' + stockDisplay + '</div>' +
+            '<div id="stock-badge-' + escHtml(p.codigo) + '" class="stock-badge ' + badgeClass + '">' + stockDisplay + '</div>' +
             imgHTML +
             '<div class="product-info">' +
-                '<div class="product-name text-dark">' + (p.nombre || 'Sin nombre') + '</div>' +
+                '<div class="product-name text-dark">' + escHtml(p.nombre || 'Sin nombre') + '</div>' +
                 '<div class="product-price">$' + getPrice(p).toFixed(2) + '</div>' +
             '</div>';
         
@@ -1909,7 +2169,7 @@ function renderFavoritesBar() {
         const hasStock = stock > 0 || p.es_servicio == 1;
         const fc = document.createElement('div');
         fc.className = 'fav-card' + (hasStock ? '' : ' out-of-stock');
-        fc.innerHTML = '<div class="fav-name">' + (p.nombre || '') + '</div>' +
+        fc.innerHTML = '<div class="fav-name">' + escHtml(p.nombre || '') + '</div>' +
                        '<div class="fav-price">$' + getPrice(p).toFixed(2) + '</div>';
         fc.onclick = () => { if (hasStock) addToCart(p); else showToast('Sin Stock', 'error'); };
         row.appendChild(fc);
@@ -1984,6 +2244,62 @@ function addToCart(p, forceQty) {
     updateStockBadges(); // Actualizar visualmente
 }
 
+// Pellizcar el carrito cambia solo su texto y los importes, sin ampliar la página.
+function initCartTextZoom() {
+    const container = document.getElementById('cartContainer');
+    const panel = container && container.closest('.left-panel');
+    if (!panel || container.dataset.textZoomBound) return;
+    container.dataset.textZoomBound = '1';
+    const storageKey = 'pos_cart_text_scale';
+    let scale = 1;
+    let pinch = null;
+    let suppressClickUntil = 0;
+    const applyScale = value => {
+        if (!Number.isFinite(value)) return;
+        scale = Math.max(0.65, Math.min(1.8, value));
+        panel.style.setProperty('--cart-text-scale', String(scale));
+    };
+    window.setPosCartTextScale = applyScale;
+    try {
+        const saved = typeof window.PosAppearance?.get === 'function' ? window.PosAppearance.get('textScale') : Number(localStorage.getItem(storageKey));
+        if (Number.isFinite(saved) && saved > 0) applyScale(saved);
+    } catch (e) { /* El gesto funciona también sin almacenamiento disponible. */ }
+    const distance = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+    container.addEventListener('touchstart', event => {
+        if (event.touches.length !== 2) return;
+        const initialDistance = distance(event.touches);
+        if (initialDistance < 1) return;
+        pinch = { distance: initialDistance, scale };
+        suppressClickUntil = Infinity;
+        event.preventDefault();
+    }, { passive: false });
+    container.addEventListener('touchmove', event => {
+        if (!pinch) return;
+        event.preventDefault();
+        if (event.touches.length === 2) applyScale(pinch.scale * distance(event.touches) / pinch.distance);
+    }, { passive: false });
+    const finishPinch = event => {
+        if (!pinch) return;
+        if (event.cancelable) event.preventDefault();
+        if (event.touches.length > 0 && event.type !== 'touchcancel') return;
+        pinch = null;
+        suppressClickUntil = Date.now() + 500;
+        try {
+            if (typeof window.PosAppearance?.save === 'function') window.PosAppearance.save();
+            else localStorage.setItem(storageKey, String(scale));
+        } catch (e) { /* Preferencia opcional. */ }
+    };
+    container.addEventListener('touchend', finishPinch, { passive: false });
+    container.addEventListener('touchcancel', finishPinch, { passive: false });
+    container.addEventListener('click', event => {
+        if (Date.now() >= suppressClickUntil) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    }, true);
+}
+
+document.addEventListener('DOMContentLoaded', initCartTextZoom);
+
 function renderCart() {
     const c = document.getElementById('cartContainer'); 
     if (!c) return;
@@ -1991,6 +2307,14 @@ function renderCart() {
     let sub = 0; 
     let totalQty = 0;
     const productLines = cart.length;
+    if (typeof window.PosAppearance?.updateEmptyCart === 'function') window.PosAppearance.updateEmptyCart(productLines);
+    const columns = typeof window.PosAppearance?.get === 'function' && window.PosAppearance.get('cartView') === 'columns';
+    if (columns && productLines) {
+        const header = document.createElement('div');
+        header.className = 'cart-column-head';
+        header.innerHTML = '<span>Cant.</span><span>Producto</span><span class="text-end">Precio</span><span class="text-end">Importe</span>';
+        c.appendChild(header);
+    }
     
     if(cart.length === 0) {
         c.innerHTML = '<div class="text-center text-muted mt-5 pt-5"><i class="fas fa-shopping-basket fa-2x mb-2 opacity-25"></i><p class="small">Carrito Vacio</p></div>';
@@ -2004,11 +2328,19 @@ function renderCart() {
         d.className = 'cart-item' + (idx === selectedIndex ? ' selected' : '');
         d.onclick = () => { selectedIndex = idx; renderCart(); };
         
-        let bdg = i.discountPct > 0 ? '<span class="discount-tag">-' + i.discountPct + '%</span>' : '';
+        let bdg = i.discountPct > 0 ? '<span class="discount-tag">-' + Number(i.discountPct) + '%</span>' : '';
         let src = getCartPriceOriginBadge();
-        let nt = i.note ? '<span class="cart-note">📝 ' + i.note + '</span>' : '';
+        let nt = i.note ? '<span class="cart-note">📝 ' + escHtml(i.note) + '</span>' : '';
         
-        d.innerHTML = '<div class="d-flex justify-content-between fw-bold"><span><button type="button" class="cart-remove-btn" aria-label="Eliminar producto" onclick="event.stopPropagation(); removeCartItem(' + idx + ')">−</button>' + i.qty + ' x ' + i.name + bdg + src + '</span><span>$' + lineT.toFixed(2) + '</span></div><div class="small text-muted">$' + (i.price*(1-i.discountPct/100)).toFixed(2) + '</div>' + nt;
+        if (columns) {
+            const name = document.createElement('span');
+            name.textContent = i.name;
+            const note = document.createElement('span');
+            note.textContent = i.note || '';
+            d.innerHTML = '<div class="cart-column-row"><button type="button" class="cart-column-qty" title="Cambiar cantidad" aria-label="Cambiar cantidad" onclick="event.stopPropagation(); selectedIndex=' + idx + '; askQty()">' + Number(i.qty) + '</button><span class="cart-column-name"><button type="button" class="cart-remove-btn" aria-label="Eliminar producto" onclick="event.stopPropagation(); removeCartItem(' + idx + ')">−</button>' + name.innerHTML + bdg + src + '</span><span class="cart-column-money">$' + (i.price*(1-i.discountPct/100)).toFixed(2) + '</span><strong class="cart-column-money">$' + lineT.toFixed(2) + '</strong></div>' + (i.note ? '<span class="cart-note">📝 ' + note.innerHTML + '</span>' : '');
+        } else {
+            d.innerHTML = '<div class="d-flex justify-content-between fw-bold"><span><button type="button" class="cart-remove-btn" aria-label="Eliminar producto" onclick="event.stopPropagation(); removeCartItem(' + idx + ')">−</button>' + Number(i.qty) + ' x ' + escHtml(i.name) + bdg + src + '</span><span>$' + lineT.toFixed(2) + '</span></div><div class="small text-muted">$' + (i.price*(1-i.discountPct/100)).toFixed(2) + '</div>' + nt;
+        }
         c.appendChild(d);
     });
     
@@ -2553,7 +2885,7 @@ function openPaymentModal() {
 }
 
 async function checkLiveStockForCart(items) {
-    if (!navigator.onLine) {
+    if (!posServerAvailable()) {
         return { ok: true, online: false, out: [] };
     }
 
@@ -2684,7 +3016,7 @@ async function confirmPayment() {
         note: i.note
     }));
 
-    if (navigator.onLine) {
+    if (posServerAvailable()) {
         const liveCheck = await checkLiveStockForCart(itms);
         if (!liveCheck.ok && liveCheck.out.length > 0) {
             const lista = liveCheck.out
@@ -2755,7 +3087,7 @@ async function confirmPayment() {
         }
     }
 
-    if (navigator.onLine) {
+    if (posServerAvailable()) {
         try {
             const r = await fetch('pos_save.php', { 
                 method: 'POST', 
@@ -2770,7 +3102,7 @@ async function confirmPayment() {
                 if(pr) window.open('/ticket_view.php?id=' + res.id, 'Ticket', 'width=380,height=600');
                 else showToast('Venta #' + res.id + ' registrada');
                 paymentProcessing = false;
-                finishSale();
+                await finishSale();
                 await refreshProductStock([
                     ...itms.map(item => item.id),
                     ...(Array.isArray(res.affected_codes) ? res.affected_codes : [])
@@ -2791,57 +3123,92 @@ async function confirmPayment() {
                     paymentProcessing = false;
                     return;
                 }
-                saveOffline(payload);
+                await saveOffline(payload, pr);
                 paymentProcessing = false;
                 return;
             }
         } catch (e) {
-            saveOffline(payload);
+            await saveOffline(payload, pr);
             paymentProcessing = false;
             return;
         }
     } else {
-        saveOffline(payload);
+        await saveOffline(payload, pr);
         paymentProcessing = false;
     }
 }
 
-function saveOffline(p) {
-    const q = readStorageArray(QUEUE_KEY);
-    if (!p || !p.uuid || !q.some(item => item && item.uuid === p.uuid)) {
-        q.push(p);
-    }
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
-    
-    if (typeof window.posCache !== 'undefined' && typeof window.posCache.saveOfflineSale === 'function') {
-        window.posCache.saveOfflineSale(p).catch(e => console.error('Error guardando en IDB:', e));
+async function saveOffline(p, printRequested = false) {
+    let saved = false;
+    if (navigator.storage && navigator.storage.estimate) {
+        try { const info = await navigator.storage.estimate(); if (info.quota && info.quota - (info.usage || 0) < 1048576) showToast('Poco espacio local: descargue una copia de las ventas pendientes.', 'warning'); } catch (e) {}
     }
     try {
-            if (window.PalWebNative && typeof window.PalWebNative.queueSale === 'function') {
-            window.PalWebNative.queueSale(JSON.stringify(p));
+        if (window.posCache && window.posCache.db) {
+            await window.posCache.saveOfflineSale(p);
+            saved = true;
         }
+    } catch (e) { console.error('Error guardando en IndexedDB:', e); }
+    // La cola anterior también sirve de respaldo cuando IndexedDB no está disponible.
+    try {
+        const q = readStorageArray(QUEUE_KEY);
+        if (!q.some(item => item && item.uuid === p.uuid)) q.push(p);
+        localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+        saved = true;
+    } catch (e) { console.error('Error guardando cola local:', e); }
+    if (!saved) {
+        alert('No se pudo guardar la venta en este equipo. El carrito se conserva; no entregue el cobro como registrado. Revise el espacio disponible.');
+        showToast('No se pudo guardar la venta en el equipo. El carrito se conserva.', 'error');
+        return;
+    }
+    try {
+        if (window.PalWebNative && typeof window.PalWebNative.queueSale === 'function') window.PalWebNative.queueSale(JSON.stringify(p));
     } catch (e) { console.warn('No se pudo copiar venta a Room:', e); }
-    
+    for (const item of p.items || []) {
+        const product = productsDB.find(product => String(product.codigo) === String(item.id));
+        if (product && Number(product.es_servicio) !== 1) product.stock = (Number(product.stock) || 0) - (Number(item.qty) || 0);
+    }
+    saveToCache(productsDB);
+    if (window.posCache && window.posCache.db) window.posCache.saveProducts(productsDB).catch(() => {});
     Synth.warning();
-    showToast('Venta guardada OFFLINE (pendiente)', 'warning');
-    
+    showToast('Venta guardada en este equipo · pendiente de sincronización', 'warning');
+    if (printRequested) printPendingSale(p);
     updateOnlineStatus();
-    finishSale();
+    await finishSale();
+    renderProducts('all', document.getElementById('searchInput')?.value || '');
 }
 
-function finishSale() { 
+function printPendingSale(sale) {
+    const win = window.open('', 'TicketOffline', 'width=380,height=600');
+    if (!win) { showToast('Permita ventanas emergentes para imprimir el ticket pendiente.', 'warning'); return; }
+    const doc = win.document;
+    doc.title = 'Ticket pendiente de sincronización';
+    const text = doc.createElement('pre');
+    text.style.cssText = 'white-space:pre-wrap;font:14px monospace';
+    text.textContent = 'VENTA GUARDADA EN EL EQUIPO\nPENDIENTE DE SINCRONIZACIÓN\n\nReferencia: ' + sale.uuid + '\nFecha: ' + new Date(sale.timestamp).toLocaleString() + '\n\n' + (sale.items || []).map(i => (i.name || i.id) + ' × ' + i.qty).join('\n') + '\n\nTOTAL: $' + Number(sale.total || 0).toFixed(2) + '\nPago: ' + (sale.metodo_pago || '') + '\n';
+    doc.body.appendChild(text); win.focus(); win.print();
+}
+
+async function finishSale() {
     cart = []; 
     globalDiscountPct = 0; 
     selectedIndex = -1; 
     renderCart(); 
-    localStorage.removeItem(CART_STATE_KEY);
+    // La marca vacía evita restaurar el carrito vendido si la copia de IndexedDB
+    // todavía está pendiente de borrarse o falla su transacción.
+    try {
+        localStorage.setItem(CART_STATE_KEY, JSON.stringify({cart: [], globalDiscountPct: 0, selectedIndex: -1, timestamp: Date.now()}));
+    } catch (e) { try { localStorage.removeItem(CART_STATE_KEY); } catch (ignored) {} }
+    try { sessionStorage.removeItem('pos_cart_locked'); } catch (e) {}
     
     const fields = ['cliName', 'cliPhone', 'cliAddr', 'deliveryDriver', 'reservationDate', 'reservationAbono'];
     fields.forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = '';
     });
-    
+    if (window.posCache?.db && typeof window.posCache.clearCart === 'function') {
+        await window.posCache.clearCart().catch(error => console.warn('No se pudo limpiar la copia del carrito:', error));
+    }
 }
 
 // ==========================================
@@ -2893,7 +3260,7 @@ function showParkedOrders() {
         const timeStr = date.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
         
         html += '<div class="list-group-item d-flex justify-content-between align-items-center">' +
-            '<div><strong>' + order.name + '</strong><br>' +
+            '<div><strong>' + escHtml(order.name) + '</strong><br>' +
             '<small class="text-muted">' + order.items.length + ' items - $' + order.total.toFixed(2) + ' - ' + timeStr + '</small></div>' +
             '<div class="btn-group btn-group-sm">' +
             '<button class="btn btn-primary" onclick="loadParkedOrder(' + index + ')"><i class="fas fa-undo"></i></button>' +
@@ -2958,10 +3325,16 @@ function deleteParkedOrder(index) {
 // ==========================================
 // HISTORIAL DE TICKETS (RECTIFICADO: LLAMA A MODAL_HISTORY.PHP)
 // ==========================================
-function bindHistorialTicketFilters(body) {
+function bindHistorialTicketFilters(body, detalles = []) {
     const filters = body?.querySelector('#historialFilters');
     if (!filters || filters._bound) return;
     filters._bound = true;
+    const detallesPorTicket = new Map();
+    detalles.forEach(item => {
+        const id = String(item.id_venta_cabecera);
+        if (!detallesPorTicket.has(id)) detallesPorTicket.set(id, []);
+        detallesPorTicket.get(id).push(item);
+    });
 
     const apply = () => {
         const query = String(filters.querySelector('[data-filter="query"]')?.value || '').trim().toLocaleLowerCase();
@@ -2975,6 +3348,8 @@ function bindHistorialTicketFilters(body) {
         const dateFrom = values('date-from');
         const dateTo = values('date-to');
         let visible = 0;
+        let unidades = 0;
+        let importe = 0;
 
         body.querySelectorAll('.historial-ticket-table tbody tr.ticket-row').forEach(row => {
             const d = row.dataset;
@@ -2990,13 +3365,28 @@ function bindHistorialTicketFilters(body) {
                 detail.classList.toggle('d-none', !matches);
                 if (!matches) detail.classList.remove('show');
             }
-            if (matches) visible++;
+            if (matches) {
+                visible++;
+                if (query) (detallesPorTicket.get(d.ticketId) || []).forEach(item => {
+                    const producto = [item.nombre, item.nombre_producto, item.codigo, item.id_producto].filter(Boolean).join(' ').toLocaleLowerCase();
+                    if (!producto.includes(query)) return;
+                    const cantidad = Number(item.cantidad) || 0;
+                    unidades += cantidad;
+                    importe += cantidad * (Number(item.precio) || 0);
+                });
+            }
         });
 
         const counter = filters.querySelector('[data-filter-count]');
         if (counter) counter.textContent = `${visible} ticket${visible === 1 ? '' : 's'} visibles`;
         const empty = body.querySelector('[data-filter-empty]');
         if (empty) empty.classList.toggle('d-none', visible !== 0);
+        const resumen = filters.querySelector('[data-product-summary]');
+        if (resumen) {
+            resumen.classList.toggle('d-none', !query);
+            resumen.querySelector('[data-product-units]').textContent = unidades.toLocaleString('es', { maximumFractionDigits: 3 });
+            resumen.querySelector('[data-product-amount]').textContent = '$' + importe.toLocaleString('es', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
     };
 
     const applyColumns = () => {
@@ -3111,7 +3501,7 @@ function renderHistorialModalFromJson(data) {
                     <td class="text-end">$${Math.abs(price).toFixed(2)}</td>
                     <td class="text-end ${qty < 0 ? 'text-danger' : ''}">$${Math.abs(total).toFixed(2)}</td>
                     <td class="text-end">
-                        ${qty < 0 ? '' : `<button class="btn btn-xs btn-outline-danger py-0 px-2" style="font-size: 0.65rem;" onclick="refundItemFromHistorial(${item.id}, '${String(item.nombre || item.nombre_producto || '').replace(/'/g, "\\'")}')">DEVOLVER</button>`}
+                        ${qty < 0 ? '' : `<button class="btn btn-xs btn-outline-danger py-0 px-2" style="font-size: 0.65rem;" onclick="refundItemFromHistorial(${Number(item.id)}, ${escHtml(JSON.stringify(String(item.nombre || item.nombre_producto || '')))})">DEVOLVER</button>`}
                     </td>
                 </tr>`;
         }).join('');
@@ -3179,6 +3569,10 @@ function renderHistorialModalFromJson(data) {
                     <div class="col-6 col-md-2"><input type="date" class="form-control form-control-sm" data-filter="date-from" title="Desde"></div>
                     <div class="col-6 col-md-2"><input type="date" class="form-control form-control-sm" data-filter="date-to" title="Hasta"></div>
                     <div class="col-12 col-md-2"><button type="button" class="btn btn-sm btn-outline-secondary w-100" data-filter-reset><i class="fas fa-rotate-left me-1"></i>Limpiar</button></div>
+                </div>
+                <div class="alert alert-info py-2 px-3 mt-2 mb-0 d-none" data-product-summary role="status">
+                    <strong>Productos coincidentes:</strong> <span data-product-units>0</span> unidades netas · <strong data-product-amount>$0.00</strong> netos
+                    <span class="small">(incluye devoluciones y filtros seleccionados)</span>
                 </div>
                 <div class="d-flex flex-wrap align-items-center gap-2 mt-2 pt-2 border-top">
                     <span class="small fw-bold text-muted"><i class="fas fa-eye-slash me-1"></i>Columnas:</span>
@@ -3273,14 +3667,14 @@ function renderHistorialModalFromJson(data) {
             const ticketRows = renderTicketDetailRows(t);
             const ticketType = escapeHtml(t.tipo_servicio || '-');
             const clientLabel = String(t.cliente_nombre || ('Ticket #' + t.id));
-            const clientLabelJs = JSON.stringify(clientLabel);
+            const clientLabelJs = escHtml(JSON.stringify(clientLabel));
             const location = getLocation(t);
             const [statusLabel, statusClass] = getTicketStatus(t);
             const itemCount = Number(metricas.articulos?.[String(t.id)] || tDetalles.length || 0);
             const unitCount = Number(metricas.unidades?.[String(t.id)] ?? tDetalles.reduce((sum, d) => sum + Number(d.cantidad || 0), 0));
             const otherLocation = location.sucursalId !== Number(sesion.id_sucursal || location.sucursalId) || location.almacenId !== Number(sesion.id_almacen || location.almacenId);
             const fechaTicket = String(t.fecha || '');
-            const productSearch = tDetalles.map(item => item.nombre || item.nombre_producto || '').join(' ');
+            const productSearch = tDetalles.map(item => [item.nombre, item.nombre_producto, item.codigo, item.id_producto].filter(Boolean).join(' ')).join(' ');
             const searchText = [t.id, t.cliente_nombre || 'General', productSearch, t.tipo_servicio || '', t.metodo_pago || '', t.canal_origen || 'POS', t.cajero_ticket || sesion.cajero || ''].join(' ');
             const dateOnly = fechaTicket.slice(0, 10);
             const partesFecha = fechaTicket.slice(0, 10).split('-');
@@ -3394,7 +3788,7 @@ async function loadHistorialModalContent() {
         const data = await response.json();
         if (data && data.status === 'success') {
             body.innerHTML = renderHistorialModalFromJson(data);
-            bindHistorialTicketFilters(body);
+            bindHistorialTicketFilters(body, Array.isArray(data.detalles) ? data.detalles : []);
             return;
         }
         throw new Error(data?.message || 'No se pudo cargar el historial');
@@ -3552,8 +3946,8 @@ window.showHistorialModal = async function() {
         return;
     }
     
-    const bsModal = new bootstrap.Modal(modalEl);
-    bsModal.show();
+    const bsModal = bootstrap.Modal.getOrCreateInstance(modalEl);
+    if (!modalEl.classList.contains('show')) bsModal.show();
     await loadHistorialModalContent();
 };
 
@@ -4164,10 +4558,7 @@ window.confirmVoid = async function() {
 };
 
 function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    return escHtml(text ?? '');
 }
 
 // ==========================================
@@ -4181,6 +4572,8 @@ async function forceDownloadProducts() {
         if (currentCashier) {
             sessionStorage.setItem('pos_session_reload', JSON.stringify({
                 cajero: currentCashier,
+                appearanceUser: window.POS_APPEARANCE_USER,
+                serverAuthenticated: window.POS_SERVER_AUTHENTICATED === true,
                 rol: currentRole,
                 cashOpen: cashOpen,
                 cashId: cashId,
@@ -4227,9 +4620,14 @@ async function forceDownloadProducts() {
                 cashOpen = session.cashOpen;
                 cashId = session.cashId;
                 document.addEventListener('DOMContentLoaded', () => {
-                    const cashierName = document.getElementById('cashierName');
+                    posTerminalLocked = false;
+                    window.POS_SERVER_AUTHENTICATED = session.serverAuthenticated === true;
+                    updateAuthModeBadge(window.POS_SERVER_AUTHENTICATED ? 'online' : 'offline');
+                    posLastLocalActivityAt = Date.now();
+                    window.POS_APPEARANCE_USER = session.appearanceUser || window.POS_APPEARANCE_USER;
+                    if (typeof window.PosAppearance?.setUser === 'function') window.PosAppearance.setUser(window.POS_APPEARANCE_USER);
                     const pinOverlay = document.getElementById('pinOverlay');
-                    if (cashierName) cashierName.innerText = currentCashier;
+                    updateCashierDisplay();
                     if (pinOverlay) pinOverlay.style.display = 'none';
                     clearSearchAndRefreshProductList(false);
                     applyRoleRestrictions();
@@ -4358,8 +4756,8 @@ window.openInvModal = function(tipo) {
     // Tabla resumen del carrito
     const rows = cart.map(i =>
         `<tr>
-            <td class="small text-muted">${i.id}</td>
-            <td class="small fw-bold">${i.name}</td>
+            <td class="small text-muted">${escHtml(i.id)}</td>
+            <td class="small fw-bold">${escHtml(i.name)}</td>
             <td class="text-center fw-bold text-primary fs-6">${i.qty}</td>
          </tr>`
     ).join('');
@@ -4412,8 +4810,8 @@ window.invCargarConteo = async function() {
             const cls   = diff === 0 ? 'text-success' : (diff > 0 ? 'text-warning' : 'text-danger');
             const label = diff === 0 ? '<i class="fas fa-check"></i>' : (diff > 0 ? `+${diff}` : `${diff}`);
             return `<tr>
-                <td class="small">${item.id}</td>
-                <td class="small">${item.name}</td>
+                <td class="small">${escHtml(item.id)}</td>
+                <td class="small">${escHtml(item.name)}</td>
                 <td class="text-center">${enBD}</td>
                 <td class="text-center fw-bold">${item.qty}</td>
                 <td class="text-center fw-bold ${cls}">${label}</td>
@@ -4497,7 +4895,7 @@ window.invConfirmar = async function() {
     }
 };
 
-console.log('POS.js v3.7 cargado');
+console.log('POS.js v3.15 cargado');
 
 window.openBarcodeModal = function() {
     if (cart.length === 0 || selectedIndex < 0) {

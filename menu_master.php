@@ -4,6 +4,9 @@
 
 global $config, $currentConfig;
 require_once __DIR__ . '/pos_security.php';
+require_once __DIR__ . '/red_local.php';
+require_once __DIR__ . '/lan_mode_badge.php';
+$menuLanActivo = palweb_solo_lan();
 if (session_status() === PHP_SESSION_ACTIVE) {
     $menuCsrfToken = pos_security_ensure_csrf_token();
 } elseif (!headers_sent()) {
@@ -13,6 +16,7 @@ if (session_status() === PHP_SESSION_ACTIVE) {
     $menuCsrfToken = is_string($_SESSION['pos_csrf_token'] ?? null) ? $_SESSION['pos_csrf_token'] : '';
 }
 echo '<script>window.PW_CSRF_TOKEN=' . json_encode($menuCsrfToken) . ';</script>';
+$menuNombreUsuario = (string)($_SESSION['cajero'] ?? $_SESSION['admin_user_name'] ?? $_SESSION['user_name'] ?? 'Admin');
 ?>
 <style>
     #pwReportBusy { position: fixed; inset: 0; z-index: 20000; display: grid; place-items: center; padding: 1rem; background: rgba(15, 23, 42, .62); backdrop-filter: blur(3px); }
@@ -85,6 +89,12 @@ echo '<script>window.PW_CSRF_TOKEN=' . json_encode($menuCsrfToken) . ';</script>
 $_c = $config ?? $currentConfig ?? [];
 $menuSystemName = trim((string)($_c['marca_sistema_nombre'] ?? 'PalWeb POS Marinero')) ?: 'PalWeb POS Marinero';
 $menuSystemLogo = trim((string)($_c['marca_sistema_logo'] ?? ''));
+if (preg_match('~^/?assets/img/[^/?#]+(?:[?#].*)?$~', $menuSystemLogo)) {
+    $logoPath = parse_url($menuSystemLogo, PHP_URL_PATH);
+    if (!is_file(__DIR__ . '/' . ltrim($logoPath, '/'))) {
+        $menuSystemLogo = '';
+    }
+}
 
 // --- DEFINICIÓN DE ENLACES ---
 $menuCategories = [
@@ -102,12 +112,12 @@ $menuCategories = [
         ["icon" => "fa-calendar-check", "name" => "Reservas", "url" => "reservas.php"],
         ["icon" => "fa-utensils", "name" => "Pantalla Cocina", "url" => "kds.php"],
         ["icon" => "fa-user-plus", "name" => "Clientes CRM", "url" => "crm_clients.php"],
-        ["icon" => "fa-handshake-angle", "name" => "Red de Afiliados", "url" => "affiliate_network.php"],
         
         
     ],
     "✨ Compras" => [
         ["icon" => "fa-truck-loading", "name" => "Entrada / Compra", "url" => "pos_purchases.php"],
+        ["icon" => "fa-truck", "name" => "Proveedores", "url" => "proveedores.php"],
         ["icon" => "fa-file-excel", "name" => "Importar Compras Excel", "url" => "pos_import_compras_excel.php"],
         ["icon" => "fa-exchange-alt", "name" => "Transferencias", "url" => "branch_transfers.php"],
         ["icon" => "fa-trash-alt", "name" => "Mermas", "url" => "pos_shrinkage.php"],
@@ -135,12 +145,14 @@ $menuCategories = [
         ["icon" => "fa-landmark", "name" => "Tributos ONAT", "url" => "onat_taxes.php"],
     ],
     "📊 Reportes" => [
+        ["icon" => "fa-robot", "name" => "Asistente IA", "url" => "pos_ai.php"],
         ["icon" => "fa-file-invoice-dollar", "name" => "Cierre de Negocio", "url" => "business_closure_report.php"],
         ["icon" => "fa-chart-line", "name" => "Dashboard", "url" => "dashboard.php"],
         ["icon" => "fa-history", "name" => "Historial Ventas", "url" => "sales_history.php"],
         ["icon" => "fa-balance-scale", "name" => "Reporte IPV (Kardex)", "url" => "reporte_ipv.php"],
         ["icon" => "fa-cash-register", "name" => "Cortes de Caja", "url" => "reportes_caja.php"],
         ["icon" => "fa-layer-group", "name" => "Reporte Multi-Sesión", "url" => "reportes_caja_multi.php"],
+        ["icon" => "fa-truck", "name" => "Ventas por Proveedor", "url" => "informe_ventas_proveedores.php"],
         ["icon" => "fa-code-branch", "name" => "Dividir Sesión de Caja", "url" => "caja_dividir.php"],
         ["icon" => "fa-chart-pie", "name" => "Análisis Ganancia", "url" => "profit_analysis.php"],
         ["icon" => "fa-chart-bar", "name" => "Análisis Diario", "url" => "profit.php"],
@@ -174,7 +186,7 @@ $menuCategories = [
 ?>
 
 <?php require_once __DIR__ . '/theme.php'; ?>
-<?php if (!defined('DISABLE_MENU_MASTER')): ?>
+<?php if (!defined('DISABLE_MENU_MASTER') || $menuLanActivo): ?>
 <style>
     /* Estilos del Menú Flotante */
     @media print { #palweb-float-nav { display: none !important; } }
@@ -326,9 +338,9 @@ $menuCategories = [
             <strong style="color:var(--primary-color);"><?php echo htmlspecialchars($menuSystemName); ?></strong> <small class="text-muted">v3.0</small>
             
             <?php 
-            if (!empty($_c['hero_mostrar_usuario']) && !empty($_SESSION['admin_user_name'])): ?>
+            if (!empty($_c['hero_mostrar_usuario'])): ?>
                 <div style="font-size: 0.75rem; margin-top: 5px; color: #475569; background: #f1f5f9; padding: 4px; border-radius: 8px;">
-                    <i class="fas fa-user-circle"></i> <?php echo htmlspecialchars($_SESSION['admin_user_name']); ?>
+                    <i class="fas fa-user-circle"></i> <span data-pos-user-name><?php echo htmlspecialchars($menuNombreUsuario); ?></span>
                 </div>
             <?php endif; ?>
 
@@ -339,7 +351,7 @@ $menuCategories = [
                 <i class="fas fa-key"></i> Pass
             </a>
             <a href="logout.php" class="pw-expand-all-btn text-danger fw-bold" style="text-decoration:none;">
-                <i class="fas fa-sign-out-alt"></i> Salir (<?php echo htmlspecialchars($_SESSION['admin_user_name'] ?? $_SESSION['user_name'] ?? 'Admin'); ?>)
+                <i class="fas fa-sign-out-alt"></i> Salir (<span data-pos-user-name><?php echo htmlspecialchars($menuNombreUsuario); ?></span>)
             </a>
         </div>
         
@@ -367,8 +379,9 @@ $menuCategories = [
         <?php endforeach; ?>
     </div>
 
-    <div class="pw-float-btn" id="pwFloatBtn">
+    <div class="pw-float-btn" id="pwFloatBtn" data-lan-mode="<?= $menuLanActivo ? '1' : '0' ?>" role="button" tabindex="0" aria-controls="pwMenuContent" aria-expanded="false" aria-label="<?= $menuLanActivo ? 'Modo LAN. Abrir menú del sistema' : 'Abrir menú del sistema' ?>">
         <i class="fas fa-bars" id="pwMainIcon"></i>
+        <?php palweb_lan_badge_render(); ?>
         <span class="pw-badge-float" id="pwChatBadgeFloat">0</span>
     </div>
 </div>
@@ -426,6 +439,7 @@ function openUnitConverter() {
     // Cerrar el menú flotante
     document.getElementById('pwMenuContent').classList.remove('active');
     document.getElementById('pwMainIcon').className = 'fas fa-bars';
+    document.getElementById('pwFloatBtn')?.setAttribute('aria-expanded', 'false');
     
     const modalEl = document.getElementById('unitConverterModal');
     if(modalEl) {
@@ -472,6 +486,7 @@ checkUnread(); // Check inicial
 window.openAdminChat = function() {
     document.getElementById('pwMenuContent').classList.remove('active');
     document.getElementById('pwMainIcon').className = 'fas fa-bars';
+    document.getElementById('pwFloatBtn')?.setAttribute('aria-expanded', 'false');
     
     document.getElementById('adminChatModal').style.display = 'flex';
     loadChatList();
@@ -622,6 +637,7 @@ window.sendAdminMsg = async function() {
     btn.addEventListener('click', (e) => {
         if (hasMoved) return;
         menu.classList.toggle('active');
+        btn.setAttribute('aria-expanded', String(menu.classList.contains('active')));
         // Mantener ícono acorde
         if(menu.classList.contains('active')) {
             icon.className = 'fas fa-times';
@@ -630,9 +646,17 @@ window.sendAdminMsg = async function() {
         }
     });
 
+    btn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            btn.click();
+        }
+    });
+
     document.addEventListener('click', (e) => {
         if (!floatNav.contains(e.target) && menu.classList.contains('active')) {
             menu.classList.remove('active');
+            btn.setAttribute('aria-expanded', 'false');
             icon.className = 'fas fa-bars';
         }
     });
@@ -682,6 +706,7 @@ window.sendAdminMsg = async function() {
 
     // ── Suscribirse al push ───────────────────────────────────────────────
     async function subscribePush() {
+        if (<?= json_encode(palweb_solo_lan()) ?>) return;
         if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
 
         try { await navigator.serviceWorker.register('service-worker.js', { scope: './' }); } catch (e) {}
@@ -792,6 +817,7 @@ window.sendAdminMsg = async function() {
 
     // ── Inicializar al cargar ─────────────────────────────────────────────
     async function initPush() {
+        if (<?= json_encode(palweb_solo_lan()) ?>) return;
         if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
 
         const wrap = document.getElementById('pushBellWrap');

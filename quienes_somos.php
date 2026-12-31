@@ -460,5 +460,6 @@ $storeName = $config['tienda_nombre'] ?? 'PalWeb';
     </p>
 </div>
 
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

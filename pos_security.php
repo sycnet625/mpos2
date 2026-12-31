@@ -60,6 +60,11 @@ if (!function_exists('pos_security_enforce_session')) {
             pos_security_error('Sesion requerida.', 401);
         }
 
+        if (pos_canon_session_expired()) {
+            pos_canon_clear_authentication();
+            pos_security_error('Sesion caducada por inactividad. Vuelva a autenticarse.', 401);
+        }
+
         $expected = (string)($_SESSION['pos_session_fingerprint'] ?? '');
         $current = pos_security_session_fingerprint();
 
@@ -111,9 +116,7 @@ if (!function_exists('pos_security_error')) {
 if (!function_exists('pos_security_require_auth')) {
     function pos_security_require_auth(): void
     {
-        if (!pos_security_is_authenticated()) {
-            pos_security_error('Sesion requerida.', 401);
-        }
+        pos_security_enforce_session(false);
     }
 }
 
@@ -132,6 +135,13 @@ if (!function_exists('pos_security_require_csrf')) {
 
         if ($sessionToken === '' || $providedToken === '' || !hash_equals($sessionToken, $providedToken)) {
             pos_security_error('Token CSRF invalido.', 403);
+        }
+        if (pos_security_is_authenticated()) {
+            if (pos_canon_session_expired()) {
+                pos_canon_clear_authentication();
+                pos_security_error('Sesion caducada. Vuelva a autenticarse.', 401);
+            }
+            pos_canon_touch_activity();
         }
     }
 }

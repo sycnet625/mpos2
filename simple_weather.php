@@ -11,6 +11,18 @@ header('Cache-Control: no-cache, max-age=300');
 
 $cacheFile = __DIR__ . '/weather_cache.json';
 $cacheTime = 1800; // 30 minutos de caché
+require_once __DIR__ . '/red_local.php';
+if (palweb_solo_lan()) {
+    $lectura = is_readable($cacheFile) ? json_decode(file_get_contents($cacheFile), true) : null;
+    if (is_array($lectura) && isset($lectura['current'], $lectura['time'])) {
+        $lectura['stale'] = true;
+        $lectura['solo_lan'] = true;
+        echo json_encode($lectura);
+    } else {
+        echo json_encode(['error' => 'Clima externo desactivado en la instalación LAN', 'solo_lan' => true]);
+    }
+    exit;
+}
 
 // 1. Intentar leer de caché activa
 if (file_exists($cacheFile) && (time() - filemtime($cacheFile) < $cacheTime)) {

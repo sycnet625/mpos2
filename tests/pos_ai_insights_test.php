@@ -1,0 +1,76 @@
+<?php
+require_once __DIR__ . '/pos_ai_test.php';
+// Los cálculos básicos anteriores y las siguientes pruebas usan la misma conexión
+// con tablas temporales. No se alteran datos comerciales reales.
+$purchase=pos_ai_restock_math(28,14,5,2,3,7);
+ai_assert($purchase['comprar']===15 && $purchase['promedio_diario']===2.0 && $purchase['dias_cobertura']===2.5,'Fórmula de reposición incorrecta');
+ai_assert(pos_ai_restock_math(-5,14,1,3,0,7)['comprar']===2,'Las devoluciones producen demanda negativa');
+$price=pos_ai_price_math(100,150,125,10);
+ai_assert($price['propuesto']['ganancia']===250.0 && $price['cantidad_para_igualar_ganancia']===20.0,'Simulación incorrecta');
+ai_assert(pos_ai_price_math(100,150,90,1)['propuesto']['ganancia']===-10.0,'Simulación no muestra pérdida');
+ai_reject(fn()=>pos_ai_price_math(100,150,200,0),'Cantidad nula aceptada');
+ai_reject(fn()=>pos_ai_price_math(100,150,INF,1),'Precio infinito aceptado');
+echo "OK: fórmulas de compras y simulación de precios.\n";
+if (!in_array('--db',$argv,true)) exit;
+pos_ai_automation_schema($pdo,true);
+$pdo->exec('ALTER TABLE productos ADD COLUMN id_sucursal_origen INT DEFAULT 6,ADD COLUMN es_servicio INT DEFAULT 0,ADD COLUMN unidad_medida VARCHAR(20) DEFAULT \'U\'');
+$pdo->exec('ALTER TABLE ventas_cabecera ADD COLUMN id_venta_original INT NULL,ADD COLUMN uuid_venta VARCHAR(64) DEFAULT \'venta\'');
+$pdo->exec('ALTER TABLE caja_sesiones ADD COLUMN fecha_apertura DATETIME NULL,ADD COLUMN id_empresa INT DEFAULT 1,ADD COLUMN id_sucursal INT DEFAULT 6,ADD COLUMN id_almacen INT DEFAULT 7,
+    ADD COLUMN estado VARCHAR(20) DEFAULT \'CERRADA\',ADD COLUMN monto_inicial DECIMAL(12,2) DEFAULT 0,
+    ADD COLUMN monto_final_sistema DECIMAL(12,2) DEFAULT 0,ADD COLUMN monto_final_real DECIMAL(12,2) DEFAULT 0,ADD COLUMN diferencia DECIMAL(12,2) DEFAULT 0');
+$pdo->exec('CREATE TEMPORARY TABLE sucursales (id INT PRIMARY KEY,id_empresa INT,nombre VARCHAR(100),activo INT)');
+$pdo->exec("INSERT INTO sucursales VALUES (6,1,'Magnolia',1),(5,1,'Otra sucursal',1),(99,2,'Empresa ajena',1)");
+$pdo->exec('CREATE TEMPORARY TABLE almacenes (id INT PRIMARY KEY,id_sucursal INT,activo INT)');
+$pdo->exec('INSERT INTO almacenes VALUES (7,6,1),(8,5,1),(99,99,1)');
+$pdo->exec("UPDATE ventas_cabecera SET uuid_venta='void_7',id_venta_original=1 WHERE id=7");
+$pdo->exec('INSERT INTO ventas_pagos VALUES (1,\'Efectivo\',1100),(1,\'Efectivo\',1100),(8,\'Efectivo\',900)');
+$pdo->exec('UPDATE caja_sesiones SET monto_final_sistema=2000,monto_final_real=2050,diferencia=50 WHERE id=101');
+$result=pos_ai_query($pdo,$ctx,'resumen_diario',$dates);
+ai_assert($result['ventas']['ganancia_bruta']===1000.0 && !$result['provisional'],'Resumen diario incorrecto');
+ai_assert($result['comparacion_anterior']['diferencia_ganancia']===1400.0,'Comparación del resumen diario incorrecta');
+ai_reject(fn()=>pos_ai_query($pdo,$ctx,'resumen_diario',['fecha_inicio'=>'2026-12-26','fecha_fin'=>'2026-12-27']),'Resumen diario admitió varios días');
+$result=pos_ai_query($pdo,$ctx,'recomendar_compras',$dates+['buscar'=>null,'dias_entrega'=>3,'dias_cobertura'=>7]);
+ai_assert($result['productos_a_reponer']===1 && $result['productos'][0]['codigo']==='A' && $result['productos'][0]['comprar']===9,'Compras mezclan gastos u otros almacenes');
+ai_assert($result['inversion_con_costos_conocidos']===10800.0,'Inversión estimada incorrecta');
+ai_reject(fn()=>pos_ai_query($pdo,$ctx,'recomendar_compras',$dates+['dias_entrega'=>-1,'dias_cobertura'=>7]),'Plazo negativo permitido');
+$result=pos_ai_query($pdo,$ctx,'simular_precio',['codigo'=>'A','precio_propuesto'=>1500,'cantidad'=>10]);
+ai_assert($result['escenarios']['propuesto']['ganancia']===3000.0,'Escenario de precio incorrecto');
+ai_assert((float)$pdo->query("SELECT precio FROM productos WHERE codigo='A'")->fetchColumn()===1200.0,'El simulador modificó el precio');
+ai_reject(fn()=>pos_ai_query($pdo,$ctx,'simular_precio',['codigo'=>'A','precio_propuesto'=>'1500','cantidad'=>1]),'Precio de texto permitido');
+$audit=pos_ai_query($pdo,$ctx,'auditar_caja',$dates);
+ai_assert($audit['cajas_con_diferencia']===1 && $audit['diferencia_neta_cajas']===50.0,'Diferencia de caja incorrecta');
+ai_assert($audit['conteos']['tickets_con_pagos_repetidos']===1 && $audit['conteos']['anulaciones']===1,'Auditoría no detecta pagos o anulaciones');
+$audit26=pos_ai_query($pdo,$ctx,'auditar_caja',['fecha_inicio'=>'2026-12-26','fecha_fin'=>'2026-12-26']);
+ai_assert($audit26['conteos']['pagos_desajustados']===1,'No detectó pagos desajustados');
+ai_reject(fn()=>pos_ai_query($pdo,$ctx,'comparar_sucursales',$dates),'Comparación sin permiso');
+$global=$ctx+['comparar_sucursales'=>true];
+$result=pos_ai_query($pdo,$global,'comparar_sucursales',$dates);
+ai_assert(count($result['sucursales'])===2,'Comparación incluye otra empresa');
+ai_assert(!str_contains(json_encode($result),'Empresa ajena'),'Filtración entre empresas');
+ai_assert(count($result['transferencias_sugeridas'])===1 && $result['transferencias_sugeridas'][0]['cantidad']===1,'Transferencia por mínimos incorrecta');
+echo "OK: resumen diario, compras, auditoría, simulador y sucursales aisladas.\n";
+
+pos_ai_operations($pdo,$ctx,true);
+$refresh=pos_ai_refresh($pdo,$ctx,'2026-12-28');
+ai_assert($refresh['actualizado'] && $refresh['alertas_detectadas']>=3,'No se generaron alertas automáticas');
+$count=(int)$pdo->query('SELECT COUNT(*) FROM pos_ai_alertas')->fetchColumn();
+$alertId=(int)$pdo->query('SELECT id FROM pos_ai_alertas LIMIT 1')->fetchColumn();
+pos_ai_acknowledge($pdo,$ctx,$alertId);
+pos_ai_refresh($pdo,$ctx,'2026-12-28');
+ai_assert((int)$pdo->query('SELECT COUNT(*) FROM pos_ai_alertas')->fetchColumn()===$count,'Las alertas se duplican al recalcular');
+ai_assert((int)$pdo->query('SELECT COUNT(*) FROM pos_ai_alertas WHERE leida_en IS NOT NULL')->fetchColumn()===1,'Recalcular perdió la revisión');
+ai_assert((int)$pdo->query('SELECT COUNT(*) FROM pos_ai_resumenes')->fetchColumn()===1,'Resumen duplicado');
+$snapshot=json_decode($pdo->query('SELECT datos FROM pos_ai_resumenes')->fetchColumn(),true);
+ai_assert((float)$snapshot['ventas']['ganancia_bruta']===1000.0,'Resumen guardado no coincide');
+$pdo->exec('UPDATE caja_sesiones SET monto_final_real=monto_final_sistema,diferencia=0 WHERE id=101');
+pos_ai_refresh($pdo,$ctx,'2026-12-28');
+ai_assert((int)$pdo->query("SELECT COUNT(*) FROM pos_ai_alertas WHERE activa=1 AND tipo='diferencia_caja'")->fetchColumn()===0,'Alerta corregida sigue activa');
+$wrong=$ctx; $wrong['id_sucursal']=5;
+$id=(int)$pdo->query("SELECT id FROM pos_ai_alertas WHERE leida_en IS NULL LIMIT 1")->fetchColumn();
+pos_ai_acknowledge($pdo,$wrong,$id);
+ai_assert((int)$pdo->query('SELECT COUNT(*) FROM pos_ai_alertas WHERE leida_en IS NOT NULL')->fetchColumn()===1,'Se revisó alerta de otra sucursal');
+pos_ai_save_operations($pdo,$ctx,['dias_entrega'=>4,'dias_cobertura'=>10,'umbral_caida_pct'=>20,'alertas_activas'=>false,'resumen_activo'=>false]);
+ai_assert((int)pos_ai_operations($pdo,$ctx)['dias_entrega']===4,'Configuración de compras no guardada');
+$pdo->exec("INSERT INTO caja_sesiones (id,fecha_contable,estado) VALUES (104,'2026-12-27','ABIERTA')");
+ai_assert(pos_ai_daily($pdo,$ctx,$dates)['provisional'],'Resumen no advierte caja abierta');
+echo "OK: automatización sin IA, deduplicación, resumen guardado, revisión aislada, alertas resueltas y caja abierta.\n";

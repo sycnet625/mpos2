@@ -8,7 +8,7 @@ require_once 'db.php';
 require_once 'config_loader.php';
 
 $backupDir = __DIR__ . '/backups';
-if (!file_exists($backupDir)) mkdir($backupDir, 0777, true);
+if (!is_dir($backupDir)) @mkdir($backupDir, 0700, true);
 
 class DbBackup {
     private $pdo;
@@ -238,14 +238,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         if ($action === 'create_local') {
-            $filename = "backup_" . date('Y-m-d_His');
+            if (!is_dir($backupDir) || !is_writable($backupDir)) {
+                throw new Exception('No se puede escribir en la carpeta de copias de seguridad. Compruebe sus permisos.');
+            }
+            $filename = "backup_" . date('Y-m-d_His') . '_' . bin2hex(random_bytes(4));
             $sqlFile = "$backupDir/$filename.sql";
             $tarFile = "$backupDir/$filename.tar.gz";
-            file_put_contents($sqlFile, $dbUtil->generateSQL());
-            $cmd = "cd " . escapeshellarg($backupDir) . " && tar -czf " . escapeshellarg($filename . ".tar.gz") . " " . escapeshellarg($filename . ".sql");
-            shell_exec($cmd);
-            if (file_exists($sqlFile)) unlink($sqlFile);
-            if (file_exists($tarFile)) { $msg = "Backup creado: <b>$filename.tar.gz</b>"; $msgType = "success"; } else { throw new Exception("Error al comprimir."); }
+            try {
+                $sql = $dbUtil->generateSQL();
+                if (file_put_contents($sqlFile, $sql, LOCK_EX) !== strlen($sql)) {
+                    throw new Exception('No se pudo guardar el archivo SQL de la copia.');
+                }
+                unset($sql);
+                $cmd = 'tar -czf ' . escapeshellarg($tarFile) . ' -C ' . escapeshellarg($backupDir) . ' ' . escapeshellarg($filename . '.sql') . ' 2>&1';
+                exec($cmd, $output, $exitCode);
+                if ($exitCode !== 0 || !is_file($tarFile) || filesize($tarFile) === 0) {
+                    @unlink($tarFile);
+                    throw new Exception('No se pudo comprimir la copia. ' . htmlspecialchars(implode(' ', $output), ENT_QUOTES, 'UTF-8'));
+                }
+            } finally {
+                if (is_file($sqlFile)) @unlink($sqlFile);
+            }
+            $msg = "Backup creado: <b>$filename.tar.gz</b>";
+            $msgType = "success";
         }
 
         if ($action === 'upload_dry_run' || $action === 'upload_restore') {

@@ -200,7 +200,7 @@ try {
     <link href="assets/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/all.min.css">
     <link rel="stylesheet" href="assets/css/inventory-suite.css">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="assets/js/chart.umd.js"></script>
     <style>
         body { background-color: #f8f9fc; }
         .table thead th { white-space: nowrap; }

@@ -33,6 +33,7 @@ function poscash_is_authenticated(): bool {
 }
 
 require_once 'pos_session_helpers.php';
+require_once __DIR__ . '/pos_pin_helpers.php';
 function poscash_client_ip_fragment(): string { return pos_canon_client_ip_fragment(); }
 function poscash_session_fingerprint(): string { return pos_canon_session_fingerprint(); }
 
@@ -87,6 +88,11 @@ function poscash_enforce_session_security(): void {
         return;
     }
 
+    if (pos_canon_session_expired()) {
+        pos_canon_clear_authentication();
+        return;
+    }
+
     $expected = (string)($_SESSION['pos_session_fingerprint'] ?? '');
     $current = poscash_session_fingerprint();
 
@@ -135,6 +141,7 @@ function poscash_require_csrf(array $input): void {
     if ($sessionToken === '' || $providedToken === '' || !hash_equals($sessionToken, $providedToken)) {
         poscash_error('Token CSRF invalido.', 403);
     }
+    if (poscash_is_authenticated()) pos_canon_touch_activity();
 }
 
 $action = $_GET['action'] ?? '';
@@ -204,6 +211,7 @@ try {
                 }
                 $foundCajero = [
                     'id' => (int)$row['id'],
+                    'appearance_id' => 'cashier:' . (int)$row['id'],
                     'nombre' => (string)$row['nombre'],
                     'rol' => (string)($row['rol'] ?? 'cajero'),
                     'id_empresa' => (int)($row['id_empresa'] ?? 1),
@@ -234,10 +242,11 @@ try {
 
         if (!$foundCajero && $legacyCashiers) {
             $cajeros = $config['cajeros'] ?? [];
-            foreach ($cajeros as $c) {
-                if ((string)($c['pin'] ?? '') === (string)$pin) {
+            foreach ($cajeros as $cashierConfigIndex => $c) {
+                if (pos_pin_matches((string)$pin, (string)($c['pin'] ?? ''))) {
                     $foundCajero = [
                         'id' => 0,
+                        'appearance_id' => 'config:' . $cashierConfigIndex,
                         'nombre' => (string)($c['nombre'] ?? 'Cajero'),
                         'rol' => (string)($c['rol'] ?? 'cajero'),
                         'id_empresa' => (int)($config['id_empresa'] ?? 1),
@@ -252,15 +261,20 @@ try {
         if ($foundCajero) {
             // El cliente espera esta respuesta antes de enviar peticiones autenticadas.
             session_regenerate_id(true);
-            unset($_SESSION['admin_logged_in'], $_SESSION['admin_user'], $_SESSION['user_id']);
+            unset(
+                $_SESSION['admin_logged_in'], $_SESSION['admin_user'], $_SESSION['user_id'],
+                $_SESSION['admin_user_name'], $_SESSION['user_name'], $_SESSION['admin_name']
+            );
             $_SESSION['cajero'] = $foundCajero['nombre'];
             $_SESSION['cajero_id'] = (int)$foundCajero['id'];
+            $_SESSION['cajero_appearance_id'] = $foundCajero['appearance_id'];
             $_SESSION['id_empresa'] = (int)$foundCajero['id_empresa'];
             $_SESSION['id_sucursal'] = (int)$foundCajero['id_sucursal'];
             $_SESSION['id_almacen'] = (int)$foundCajero['id_almacen'];
             $_SESSION['pos_rol'] = (string)$foundCajero['rol'];
             $_SESSION['pos_session_fingerprint'] = poscash_session_fingerprint();
             $_SESSION['pos_session_regenerated_at'] = time();
+            pos_canon_touch_activity(true);
             $_SESSION['pos_csrf_token'] = bin2hex(random_bytes(32));
             $csrfToken = poscash_ensure_csrf_token();
             session_write_close();
@@ -268,6 +282,7 @@ try {
             echo json_encode([
                 'status' => 'success',
                 'cajero' => $foundCajero['nombre'],
+                'appearance_id' => $foundCajero['appearance_id'],
                 'rol' => $foundCajero['rol'],
                 'id_empresa' => (int)$foundCajero['id_empresa'],
                 'id_sucursal' => (int)$foundCajero['id_sucursal'],
@@ -295,18 +310,29 @@ try {
                             
                             UNION ALL
                             
-                            /* Caso B: Tickets sin detalle en ventas_pagos (legacy) */
-                            SELECT v.metodo_pago, 
-                                   v.total as monto_ajustado
+                            /* Las devoluciones heredadas usan la proporción de pagos de la venta original. */
+                            SELECT p.metodo_pago,
+                                   p.monto * v.total / NULLIF((SELECT SUM(p2.monto) FROM ventas_pagos p2 WHERE p2.id_venta_cabecera = v.id_venta_original), 0)
                             FROM ventas_cabecera v
+                            JOIN ventas_pagos p ON p.id_venta_cabecera = v.id_venta_original
+                            WHERE v.id_caja = ? AND v.tipo_servicio = 'devolucion'
+                              AND NOT EXISTS (SELECT 1 FROM ventas_pagos p2 WHERE p2.id_venta_cabecera = v.id)
+                            UNION ALL
+                            SELECT CASE WHEN v.tipo_servicio = 'devolucion' AND v.metodo_pago = 'Devolución'
+                                        THEN COALESCE(o.metodo_pago, v.metodo_pago) ELSE v.metodo_pago END,
+                                   v.total
+                            FROM ventas_cabecera v
+                            LEFT JOIN ventas_cabecera o ON o.id = v.id_venta_original
+                                AND o.id_empresa = v.id_empresa AND o.id_sucursal = v.id_sucursal
                             WHERE v.id_caja = ?
-                            AND NOT EXISTS (SELECT 1 FROM ventas_pagos p2 WHERE p2.id_venta_cabecera = v.id)
+                              AND NOT EXISTS (SELECT 1 FROM ventas_pagos p2 WHERE p2.id_venta_cabecera = v.id)
+                              AND NOT (COALESCE(v.tipo_servicio, '') = 'devolucion' AND EXISTS (SELECT 1 FROM ventas_pagos p3 WHERE p3.id_venta_cabecera = v.id_venta_original))
                          ) as desglose
                          WHERE metodo_pago != 'Mixto' AND metodo_pago IS NOT NULL
                          GROUP BY metodo_pago";
             
             $stmtV = $pdo->prepare($sqlPagos);
-            $stmtV->execute([$sesion['id'], $sesion['id']]);
+            $stmtV->execute([$sesion['id'], $sesion['id'], $sesion['id']]);
             $ventas = $stmtV->fetchAll(PDO::FETCH_ASSOC);
 
             echo json_encode(['status' => 'open', 'data' => $sesion, 'ventas' => $ventas]);
@@ -442,15 +468,25 @@ try {
                                       AND p.metodo_pago != 'Mixto'
                                       AND p.metodo_pago IS NOT NULL
                                     UNION ALL
-                                    SELECT v.metodo_pago,
-                                           v.total as monto_ajustado
+                                    SELECT p.metodo_pago,
+                                           p.monto * v.total / NULLIF((SELECT SUM(p2.monto) FROM ventas_pagos p2 WHERE p2.id_venta_cabecera = v.id_venta_original), 0)
                                     FROM ventas_cabecera v
+                                    JOIN ventas_pagos p ON p.id_venta_cabecera = v.id_venta_original
+                                    WHERE v.id_caja = ? AND v.tipo_servicio = 'devolucion'
+                                      AND NOT EXISTS (SELECT 1 FROM ventas_pagos p2 WHERE p2.id_venta_cabecera = v.id)
+                                    UNION ALL
+                                    SELECT CASE WHEN v.tipo_servicio = 'devolucion' AND v.metodo_pago = 'Devolución'
+                                                THEN COALESCE(o.metodo_pago, v.metodo_pago) ELSE v.metodo_pago END, v.total
+                                    FROM ventas_cabecera v
+                                    LEFT JOIN ventas_cabecera o ON o.id = v.id_venta_original
+                                        AND o.id_empresa = v.id_empresa AND o.id_sucursal = v.id_sucursal
                                     WHERE v.id_caja = ?
                                       AND NOT EXISTS (SELECT 1 FROM ventas_pagos p2 WHERE p2.id_venta_cabecera = v.id)
+                                      AND NOT (COALESCE(v.tipo_servicio, '') = 'devolucion' AND EXISTS (SELECT 1 FROM ventas_pagos p3 WHERE p3.id_venta_cabecera = v.id_venta_original))
                                ) AS desglose
                                WHERE metodo_pago = 'Efectivo'";
             $stmtCash = $pdo->prepare($sqlPagosCierre);
-            $stmtCash->execute([$sessionId, $sessionId]);
+            $stmtCash->execute([$sessionId, $sessionId, $sessionId]);
             $cashVentas = (float)($stmtCash->fetchColumn() ?: 0);
             $montoSistema = $montoInicial + $cashVentas;
         }

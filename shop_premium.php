@@ -25,7 +25,7 @@ ob_start();
 // ── Cabeceras de Seguridad HTTP ──────────────────────────────────────────────
 // Content-Security-Policy: los scripts e inline-styles son necesarios por la
 // arquitectura monolítica; migrar a nonces/hashes en refactorización futura.
-header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.google-analytics.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' https://fonts.gstatic.com data:; connect-src 'self' https://www.google-analytics.com https://analytics.google.com https://www.googletagmanager.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
 // HTTP/2: informa al cliente que el servidor soporta h2 en el puerto 443.
 // La habilitación real del protocolo requiere configuración en Nginx/Apache.
 header("Alt-Svc: h2=\":443\"; ma=86400");
@@ -675,15 +675,6 @@ ob_end_flush();
 <html lang="es">
 <head>
 <base href="<?php echo htmlspecialchars($shopDocumentBase, ENT_QUOTES, 'UTF-8'); ?>">
-<!-- Google tag (gtag.js) -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-ZM015S9N6M"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-
-  gtag('config', 'G-ZM015S9N6M');
-</script>
 
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
@@ -742,8 +733,6 @@ ob_end_flush();
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
 
     <!-- Performance: preconnect -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="dns-prefetch" href="//fonts.googleapis.com">
 
     <link href="assets/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/all.min.css">
@@ -4014,6 +4003,7 @@ async function saveShopTipoToCache(tipo) {
 }
 
 async function subscribeShopPush() {
+    if (<?= json_encode(palweb_solo_lan()) ?>) return;
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
         alert('Tu navegador no soporta notificaciones push.');
         return;
@@ -4108,6 +4098,7 @@ async function handleShopBellClick() {
 }
 
 async function initShopPush() {
+    if (<?= json_encode(palweb_solo_lan()) ?>) return;
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
     const wrap = document.getElementById('shopPushBell');
     if (wrap) wrap.style.display = 'block';
@@ -4281,5 +4272,6 @@ function restoreAbandonedCart(banner) {
 }
 </script>
 
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

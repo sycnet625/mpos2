@@ -977,5 +977,6 @@ window.addEventListener('load', function () {
 });
 </script>
 <?php endif; ?>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

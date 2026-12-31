@@ -12,6 +12,7 @@ require_once 'pos_security.php';
 pos_security_bootstrap_session();
 require_once 'db.php';
 require_once 'pos_audit.php';
+require_once __DIR__ . '/pos_sync_core.php';
 
 $kardexAvailable = false;
 if (file_exists('kardex_engine.php')) {
@@ -110,7 +111,7 @@ try {
     // CASO A: DEVOLUCIÓN DE UN SOLO ÍTEM
     // =========================================================================
     if ($idDetalle > 0) {
-        $sql = "SELECT d.*, v.id_almacen, v.id_sucursal, v.id_empresa, v.id as id_ticket, v.id_caja, v.id_sesion_caja, p.es_servicio, d.reembolsado
+        $sql = "SELECT d.*, v.id_almacen, v.id_sucursal, v.id_empresa, v.id as id_ticket, v.id_caja, v.id_sesion_caja, v.metodo_pago AS metodo_venta, p.es_servicio, d.reembolsado
                 FROM ventas_detalle d
                 JOIN ventas_cabecera v ON d.id_venta_cabecera = v.id
                 LEFT JOIN productos p ON d.id_producto = p.codigo AND p.id_empresa = v.id_empresa
@@ -167,11 +168,12 @@ try {
             (uuid_venta, fecha, total, metodo_pago, id_sucursal, id_empresa, id_almacen,
              tipo_servicio, cliente_nombre, id_caja, id_sesion_caja, id_venta_original,
              motivo_anulacion, anulada_por, anulada_en, canal_origen)
-            VALUES (?, NOW(), ?, 'Devolución', ?, ?, ?, 'devolucion', 'DEVOLUCIÓN', ?, ?, ?, 'Devolución ítem', ?, NOW(), 'POS')";
+            VALUES (?, NOW(), ?, ?, ?, ?, ?, 'devolucion', 'DEVOLUCIÓN', ?, ?, ?, 'Devolución ítem', ?, NOW(), 'POS')";
         $stmtHead = $pdo->prepare($sqlHead);
         $stmtHead->execute([
             $uuid,
             -1 * abs($montoDevolver),
+            $item['metodo_venta'],
             $idSucursalCtx,
             $idEmpresaCtx,
             $idAlmacenCtx,
@@ -211,6 +213,7 @@ try {
             );
         }
 
+        pos_sync_venta($pdo,$idEmpresaCtx,$idSucursalCtx,(int)$newHeadId);
         $pdo->commit();
 
         log_audit($pdo, AUDIT_DEVOLUCIÓN_ITEM, $usuarioNombre, [
@@ -296,11 +299,12 @@ try {
             (uuid_venta, fecha, total, metodo_pago, id_sucursal, id_empresa, id_almacen,
              tipo_servicio, cliente_nombre, id_caja, id_sesion_caja, id_venta_original,
              motivo_anulacion, anulada_por, anulada_en, canal_origen)
-            VALUES (?, NOW(), ?, 'Devolución', ?, ?, ?, 'devolucion', 'DEVOLUCIÓN', ?, ?, ?, 'Devolución ticket completo', ?, NOW(), 'POS')";
+            VALUES (?, NOW(), ?, ?, ?, ?, ?, 'devolucion', 'DEVOLUCIÓN', ?, ?, ?, 'Devolución ticket completo', ?, NOW(), 'POS')";
         $stmtHead = $pdo->prepare($sqlHead);
         $stmtHead->execute([
             $uuid,
             -1 * abs(floatval($venta['total'])),
+            $venta['metodo_pago'],
             $idSucursalCtx,
             $idEmpresaCtx,
             $idAlmacenCtx,
@@ -342,6 +346,7 @@ try {
             }
         }
 
+        pos_sync_venta($pdo,$idEmpresaCtx,$idSucursalCtx,(int)$newHeadId);
         $pdo->commit();
 
         log_audit($pdo, AUDIT_DEVOLUCIÓN_TICKET, $usuarioNombre, [

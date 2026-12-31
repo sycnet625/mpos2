@@ -127,6 +127,7 @@ const processedMessageIds = new Map();
 let controlCommandBusy = false;
 let autoreplyStateCache = { expiresAt: 0, data: null };
 let promoTickRunning = false;
+let chatsRefreshRunning = false;
 let lastBrowserLockRecoveryAt = 0;
 let runtimeLoopsStarted = false;
 
@@ -369,18 +370,16 @@ async function apiFetch(url, options = {}) {
   if (POS_BOT_HOST && !headers.Host) headers.Host = POS_BOT_HOST;
   if (POS_BOT_HOST && !headers['X-Forwarded-Host']) headers['X-Forwarded-Host'] = POS_BOT_HOST;
   if (POS_BOT_HOST && !headers['X-Forwarded-Proto']) headers['X-Forwarded-Proto'] = 'https';
-  const attempts = [{ mode: 'fetch', url }];
+  const attempts = [];
   if (POS_BOT_HOST) {
     try {
       const parsed = new URL(url);
-      const loopbackHttpBase = LOOPBACK_API_BASE.replace(/\/+$/, '');
-      const samePath = `${parsed.pathname}${parsed.search}`;
-      const directLoopbackUrl = `${loopbackHttpBase}${samePath}`;
-      if (directLoopbackUrl !== url) attempts.push({ mode: 'fetch', url: directLoopbackUrl });
-      // NO intentar HTTPS a localhost - el certificado no será válido para 127.0.0.1
-      // Usar solo HTTP para localhost incluso si POS_BOT_HOST está definido
+      if (parsed.protocol === 'https:' && parsed.hostname === POS_BOT_HOST) {
+        attempts.push({ mode: 'local_https', url });
+      }
     } catch (_) {}
   }
+  attempts.push({ mode: 'fetch', url });
   let lastErr = null;
   for (let i = 0; i < attempts.length; i += 1) {
     const attempt = attempts[i];
@@ -392,8 +391,9 @@ async function apiFetch(url, options = {}) {
         const req = https.request(attempt.url, {
           method: options.method || 'GET',
           headers,
-          rejectUnauthorized: false,
-          servername: POS_BOT_HOST || undefined
+          servername: POS_BOT_HOST,
+          lookup: (_hostname, _options, callback) => callback(null, '127.0.0.1', 4),
+          timeout: 15000
         }, (res) => {
           const chunks = [];
           res.on('data', (chunk) => chunks.push(chunk));
@@ -417,6 +417,7 @@ async function apiFetch(url, options = {}) {
             });
           });
         });
+        req.on('timeout', () => req.destroy(new Error('Tiempo de espera agotado para API local')));
         req.on('error', reject);
         if (options.body) req.write(options.body);
         req.end();
@@ -476,6 +477,21 @@ async function processControlFileTick() {
     const action = String(command?.action || '').trim();
     fs.unlinkSync(CONTROL_FILE);
     if (!action) return;
+    if (action === 'diagnose_group') {
+      const groupId = String(command.target_id || '');
+      const internal = await client.pupPage.evaluate(async (id) => {
+        const wid = window.require('WAWebWidFactory').createWid(id);
+        await window.require('WAWebGroupQueryJob').queryAndUpdateGroupMetadataById({ id: wid });
+        const raw = await window.WWebJS.getChat(id, { getAsModel: false });
+        return { internal_admin: typeof raw?.iAmAdmin === 'function' ? raw.iAmAdmin() : null, internal_read_only: raw?.isReadOnly ?? null };
+      }, groupId);
+      const chat = await client.getChatById(groupId);
+      const meta = chat?.groupMetadata || {};
+      const me = client.info?.wid?._serialized || '';
+      const member = Array.isArray(meta.participants) ? meta.participants.find((p) => p.id?._serialized === me) : null;
+      console.log('[bridge] Diagnóstico de grupo:', JSON.stringify({ found: !!chat, is_group: !!chat?.isGroup, read_only: chat?.isReadOnly ?? null, admins_only: meta.announce ?? null, member_found: !!member, member_admin: member ? !!(member.isAdmin || member.isSuperAdmin) : null, member_fields: member ? Object.keys(member) : [], ...internal }));
+      return;
+    }
     if (action === 'restart') {
       setBridgeState('starting', { control_action: 'restart', session_ok: false, qr: '' });
       try { await client.destroy(); } catch (err) { console.warn('[bridge] destroy restart:', err.message); }
@@ -487,7 +503,7 @@ async function processControlFileTick() {
       try { await client.logout(); } catch (err) { console.warn('[bridge] logout reset_session:', err.message); }
       try { await client.destroy(); } catch (err) { console.warn('[bridge] destroy reset_session:', err.message); }
       removePathIfExists(path.join(AUTH_PATH, `session-${SESSION_NAME}`));
-      removePathIfExists(path.join(__dirname, '.wwebjs_cache'));
+      // La caché web está desactivada; no borrar la carpeta antigua compartida.
       removePathIfExists(STATUS_FILE);
       setTimeout(() => { safeInit().catch(() => {}); }, 1500);
     }
@@ -505,17 +521,30 @@ function ensureRuntimeLoopsStarted() {
 }
 
 async function refreshChatsCache() {
+  if (chatsRefreshRunning) return;
+  chatsRefreshRunning = true;
   try {
-    const chats = await client.getChats();
-    const rows = chats.map((c) => ({
-      id: String(c.id?._serialized || ''),
-      name: String(c.name || c.formattedTitle || c.id?.user || c.id?._serialized || ''),
-      is_group: !!c.isGroup,
-      is_contact: !c.isGroup
-    })).filter((x) => x.id);
+    // Evitar descargar el historial y consultar en paralelo los metadatos de cada grupo.
+    const rows = await client.pupPage.evaluate(() => {
+      return window.require('WAWebCollections').Chat.getModelsArray().map(chat => {
+        const id = chat.id?._serialized || chat.id?.$1 || '';
+        const group = id.endsWith('@g.us');
+        let admin = null;
+        if (group && chat.groupMetadata && typeof chat.iAmAdmin === 'function') {
+          try { admin = chat.iAmAdmin(); } catch (_) {}
+        }
+        return {
+          id, name: String(chat.name || chat.formattedTitle || chat.id?.user || id),
+          is_group: group, is_contact: !group, is_admin: admin,
+          admins_only: chat.groupMetadata?.announce ?? null
+        };
+      }).filter(row => row.id);
+    });
     writeJsonFile(CHATS_FILE, { updated_at: new Date().toISOString(), rows });
   } catch (err) {
     console.error('[bridge] No se pudo refrescar chats:', err.message);
+  } finally {
+    chatsRefreshRunning = false;
   }
 }
 
@@ -639,11 +668,47 @@ function resolveLocalProductImage(productId = '') {
   return null;
 }
 
+async function sendPromoMessage(targetId, content, options) {
+  try {
+    const message = await client.sendMessage(targetId, content, { ...options, waitUntilMsgSent: true });
+    if (!message || !message.id || !message.id._serialized || Number(message.ack) < 0) {
+      throw new Error('WhatsApp no confirmó la creación del mensaje; verifica el grupo y sus permisos');
+    }
+    if (!(Number(message.ack) >= 1)) {
+      await new Promise((resolve, reject) => {
+        let finished = false;
+        const finish = (err) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          client.off('message_ack', onAck);
+          if (err) reject(err); else resolve();
+        };
+        const onAck = (updated, ack) => {
+          if (updated?.id?._serialized !== message.id._serialized) return;
+          if (Number(ack) >= 1) finish();
+          else if (Number(ack) < 0) finish(new Error('WhatsApp rechazó el mensaje'));
+        };
+        const timer = setTimeout(() => finish(new Error('WhatsApp no confirmó la recepción del mensaje; comprueba el grupo antes de reenviar')), 30000);
+        client.on('message_ack', onAck);
+        client.getMessageById(message.id._serialized).then((updated) => {
+          if (updated) onAck(updated, updated.ack);
+        }).catch(() => {});
+      });
+    }
+    return message;
+  } catch (err) {
+    const failure = new Error(String(err?.message || err || 'Error al enviar el mensaje'));
+    failure.promoSendFailed = true;
+    throw failure;
+  }
+}
+
 async function sendMediaUrl(targetId, rawUrl, caption = '', fileBase = 'banner') {
   const mediaUrl = normalizeProductImageUrl(rawUrl, '');
   if (!mediaUrl) {
     if (caption) {
-      await client.sendMessage(targetId, caption);
+      await sendPromoMessage(targetId, caption);
       return 1;
     }
     return 0;
@@ -659,12 +724,13 @@ async function sendMediaUrl(targetId, rawUrl, caption = '', fileBase = 'banner')
         const fileName = `${productCode.replace(/[^a-zA-Z0-9._-]/g, '_')}.${localImage.ext || 'jpg'}`;
         const media = new MessageMedia(localImage.mime, b64, fileName);
         if (caption) {
-          await client.sendMessage(targetId, media, { caption });
+          await sendPromoMessage(targetId, media, { caption });
         } else {
-          await client.sendMessage(targetId, media);
+          await sendPromoMessage(targetId, media);
         }
         return 1;
       } catch (err) {
+        if (err.promoSendFailed) throw err;
         console.error('[bridge] No se pudo enviar imagen local detectada por URL:', productCode, localImage.filePath, err.message || err);
       }
     }
@@ -686,14 +752,15 @@ async function sendMediaUrl(targetId, rawUrl, caption = '', fileBase = 'banner')
     const fileName = `${String(fileBase || 'banner').replace(/[^a-zA-Z0-9._-]/g, '_')}.${ext}`;
     const media = new MessageMedia(contentType, b64, fileName);
     if (caption) {
-      await client.sendMessage(targetId, media, { caption });
+      await sendPromoMessage(targetId, media, { caption });
     } else {
-      await client.sendMessage(targetId, media);
+      await sendPromoMessage(targetId, media);
     }
     return 1;
   } catch (err) {
+    if (err.promoSendFailed) throw err;
     const fallback = [caption, mediaUrl].filter(Boolean).join('\n');
-    await client.sendMessage(targetId, fallback);
+    await sendPromoMessage(targetId, fallback);
     return 1;
   }
 }
@@ -728,7 +795,7 @@ async function sendProductCards(targetId, text, products, outroText, bannerImage
       sentCount += await sendMediaUrl(targetId, String(b.url || b).trim(), caption, String(b.name || `banner_${i + 1}`));
     }
   } else if (intro) {
-    await client.sendMessage(targetId, intro);
+    await sendPromoMessage(targetId, intro);
     sentCount += 1;
   }
 
@@ -746,10 +813,11 @@ async function sendProductCards(targetId, text, products, outroText, bannerImage
         if (!b64) throw new Error('imagen local vacía');
         const fileName = `${(sku || 'producto').replace(/[^a-zA-Z0-9._-]/g, '_')}.${localImage.ext || 'jpg'}`;
         const media = new MessageMedia(localImage.mime, b64, fileName);
-        await client.sendMessage(targetId, media, { caption });
+        await sendPromoMessage(targetId, media, { caption });
         sentCount += 1;
         continue;
       } catch (err) {
+        if (err.promoSendFailed) throw err;
         console.error('[bridge] No se pudo enviar imagen local de producto:', sku || name, localImage.filePath, err.message || err);
       }
     }
@@ -757,12 +825,12 @@ async function sendProductCards(targetId, text, products, outroText, bannerImage
       sentCount += await sendMediaUrl(targetId, imageUrl, caption, sku || name || 'producto');
       continue;
     }
-    await client.sendMessage(targetId, caption);
+    await sendPromoMessage(targetId, caption);
     sentCount += 1;
   }
   const outro = String(outroText || '').trim();
   if (outro) {
-    await client.sendMessage(targetId, outro);
+    await sendPromoMessage(targetId, outro);
     sentCount += 1;
   }
   return sentCount;
@@ -829,6 +897,7 @@ function promoFinalizeRun(job, now, scheduled) {
     job.total_success_runs = Number(job.total_success_runs || 0) + 1;
     job.last_success_at = nowIso;
     job.last_success_summary = summary;
+    job.last_success_verification = 'server_ack';
     job.error = '';
   }
   job.current_run_started_at = '';
@@ -849,8 +918,15 @@ function promoFinalizeRun(job, now, scheduled) {
   }
 }
 
+function isWhatsAppReady() {
+  return currentBridgeState === 'ready'
+    && !!client.info
+    && !!client.pupPage && !client.pupPage.isClosed()
+    && !!client.pupBrowser && client.pupBrowser.isConnected();
+}
+
 async function processPromoQueueTick() {
-  if (promoTickRunning || !client.info) return;
+  if (promoTickRunning || !isWhatsAppReady()) return;
   promoTickRunning = true;
   try {
     const queue = readJsonFile(PROMO_QUEUE_FILE, { jobs: [] });
@@ -963,12 +1039,24 @@ async function processPromoQueueTick() {
       }
 
       try {
+        if (targetId.endsWith('@g.us')) {
+          const restricted = await client.pupPage.evaluate(async id => {
+            const current = await window.WWebJS.getChat(id, { getAsModel: false });
+            if (!current?.groupMetadata?.announce || current.iAmAdmin?.() !== false) return false;
+            const wid = window.require('WAWebWidFactory').createWid(id);
+            await window.require('WAWebGroupQueryJob').queryAndUpdateGroupMetadataById({ id: wid });
+            const chat = await window.WWebJS.getChat(id, { getAsModel: false });
+            return chat?.groupMetadata?.announce === true && chat.iAmAdmin?.() === false;
+          }, targetId);
+          if (restricted) throw new Error('Solo administradores pueden publicar en ' + targetName + ' (' + targetId + '). La cuenta vinculada figura como participante. Revisa el destino.');
+        }
         const sentCount = await sendProductCards(targetId, job.text || '', products, job.outro_text || '', job.banner_images || []);
         job.log.push({
           at: nowIso,
           target_id: targetId,
           target_name: targetName,
           ok: true,
+          verification: 'server_ack',
           messages_sent: sentCount,
           error: '',
           error_verbose: ''
@@ -1023,11 +1111,16 @@ async function processPromoQueueTick() {
   }
 }
 
+let outboundTickRunning = false;
 async function processOutboundQueueTick() {
+  if (outboundTickRunning || !isWhatsAppReady()) return;
+  outboundTickRunning = true;
+  try {
   const queue = readJsonFile(OUTBOX_QUEUE_FILE, { jobs: [] });
   const jobs = Array.isArray(queue.jobs) ? queue.jobs : [];
   let changed = false;
   for (const job of jobs) {
+    if (!isWhatsAppReady()) break;
     if (String(job.status || 'queued') !== 'queued') continue;
     if (String(job.job_kind || '') === 'cart_recovery') {
       try {
@@ -1042,7 +1135,7 @@ async function processOutboundQueueTick() {
         console.error('[bridge] No se pudo validar estado de autorepuesta para recordatorio:', err.message || err);
       }
     }
-    const targetId = resolveKnownChatId(job.target_id || job.wa_user_id || '');
+    let targetId = resolveKnownChatId(job.target_id || job.wa_user_id || '');
     if (!targetId) {
       job.status = 'error';
       job.error = 'target_id vacío';
@@ -1064,7 +1157,13 @@ async function processOutboundQueueTick() {
         await sendButtonsMessage(targetId, String(job.text || '').trim(), Array.isArray(job.buttons) ? job.buttons : [], String(job.title || '').trim(), String(job.footer || '').trim());
       } else {
         const text = String(job.text || '').trim();
-        if (text) await client.sendMessage(targetId, text);
+        if (text && job.job_kind === 'money_counter') {
+          const number = await client.getNumberId(String(job.target_id || '').replace(/\D/g, ''));
+          if (!number?._serialized) throw new Error('El número no está registrado en WhatsApp.');
+          targetId = number._serialized;
+          await sendPromoMessage(targetId, text);
+          job.verification = 'server_ack';
+        } else if (text) await client.sendMessage(targetId, text);
       }
       console.log(`[bridge] outbound to=${targetId} type=${type} status=sent`);
       job.status = 'sent';
@@ -1077,8 +1176,20 @@ async function processOutboundQueueTick() {
     }
   }
   if (changed) {
-    const kept = jobs.filter((job) => !['sent', 'skipped'].includes(String(job.status || '')));
+    // Conservar los trabajos añadidos mientras WhatsApp confirma el envío.
+    const updates = new Map(jobs.filter(job => String(job.status || '') !== 'queued').map(job => [job.id, job]));
+    const latest = readJsonFile(OUTBOX_QUEUE_FILE, { jobs: [] });
+    const merged = (Array.isArray(latest.jobs) ? latest.jobs : []).map(job => updates.get(job.id) || job);
+    const kept = merged.filter((job) => {
+      if (job.job_kind === 'money_counter' && job.status === 'sent') {
+        return Date.now() - Date.parse(job.sent_at || '') < 86400000;
+      }
+      return !['sent', 'skipped'].includes(String(job.status || ''));
+    });
     writeJsonFile(OUTBOX_QUEUE_FILE, { jobs: kept });
+  }
+  } finally {
+    outboundTickRunning = false;
   }
 }
 
@@ -1211,7 +1322,9 @@ client.on('ready', () => {
     setInterval(() => { processOutboundQueueTick().catch(() => {}); }, 3000);
     setInterval(() => { scanDueJobs().catch(() => {}); }, 60000);
     setInterval(() => {
-      const connected = !!client.info;
+      // client.info puede conservar datos aunque Chromium ya esté cerrado.
+      if (currentBridgeState !== 'ready') return;
+      const connected = isWhatsAppReady();
       if (connected) {
         setBridgeState('ready', { qr: '', session_ok: true, ...getClientIdentity() });
       } else {
@@ -1246,7 +1359,7 @@ client.on('change_state', (waState) => {
     setBridgeState('disconnected', { reason: `wa_state_${stateText}`, wa_state: stateText, qr: '', session_ok: false });
     return;
   }
-  if (upper.includes('CONNECTED') || upper.includes('OPENING') || upper.includes('PAIRING')) {
+  if (upper === 'CONNECTED' && isWhatsAppReady()) {
     setBridgeState('ready', { wa_state: stateText, qr: '', session_ok: !!client.info, ...getClientIdentity() });
     return;
   }
@@ -1267,6 +1380,11 @@ client.on('message', async (message) => {
 async function shutdown(signal) {
   setBridgeState('stopped', { signal, qr: '', session_ok: false });
   console.log(`[bridge] Cerrando por ${signal}...`);
+  // Dar tiempo a WhatsApp para confirmar el envío activo antes de cerrar Chromium.
+  const deadline = Date.now() + 45000;
+  while ((outboundTickRunning || promoTickRunning) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
   try {
     await client.destroy();
   } catch (err) {
@@ -1301,6 +1419,7 @@ process.on('uncaughtException', (err) => {
 });
 
 ensureRuntimeLoopsStarted();
+ensureBridgeStatusHeartbeat();
 async function safeInit() {
   setBridgeState('starting', { session_ok: false });
   armInitWatchdog();

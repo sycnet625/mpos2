@@ -1,0 +1,11 @@
+[Unit]
+Description=Revisar alertas y actualizar resúmenes de PalWeb cada cinco minutos
+
+[Timer]
+OnCalendar=*-*-* *:0/5:00
+RandomizedDelaySec=10
+Persistent=true
+Unit=palweb-ai-insights.service
+
+[Install]
+WantedBy=timers.target

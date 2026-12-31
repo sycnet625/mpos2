@@ -148,5 +148,6 @@ try {
         <?php endif; ?>
     </div></div>
 </div>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

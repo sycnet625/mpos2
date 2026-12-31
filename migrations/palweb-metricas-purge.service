@@ -1,0 +1,9 @@
+[Unit]
+Description=Eliminar métricas web de PalWeb anteriores a 15 días
+After=mariadb.service
+
+[Service]
+Type=oneshot
+User=www-data
+WorkingDirectory=/var/www
+ExecStart=/usr/bin/php /var/www/migrations/purgar_metricas_web.php

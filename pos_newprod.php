@@ -11,6 +11,8 @@ require_once __DIR__ . '/admin_security.php';
 require_once __DIR__ . '/config_loader.php';
 require_once __DIR__ . '/product_image_pipeline.php';
 require_once __DIR__ . '/combo_helper.php';
+require_once __DIR__ . '/proveedores_helper.php';
+require_once __DIR__ . '/kardex_engine.php';
 
 // Detectar si se está llamando directamente o incluido
 $is_direct_access = (basename($_SERVER['SCRIPT_FILENAME']) === 'pos_newprod.php');
@@ -40,9 +42,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && in_array
     ini_set('display_errors', 0);
     // El alta debe usar el mismo contexto que el POS que abrió el formulario.
     // Así el producto queda visible en la sucursal y almacén activos.
-    $EMP_ID = (int)($config['id_empresa'] ?? $_SESSION['id_empresa'] ?? 1);
-    $SUC_ID = (int)($config['id_sucursal'] ?? $_SESSION['id_sucursal'] ?? 1);
-    $ALM_ID = (int)($config['id_almacen'] ?? $_SESSION['id_almacen'] ?? 1);
+    $EMP_ID = (int)($_SESSION['id_empresa'] ?? $config['id_empresa'] ?? 1);
+    $SUC_ID = (int)($_SESSION['id_sucursal'] ?? $config['id_sucursal'] ?? 1);
+    $ALM_ID = (int)($_SESSION['id_almacen'] ?? $config['id_almacen'] ?? 1);
 
     // A. OBTENER PRÓXIMO SKU (sucursal + almacén + secuencia de 4 dígitos)
     if (isset($_GET['action']) && $_GET['action'] === 'get_next_sku') {
@@ -126,6 +128,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && in_array
             // Recoger datos del POST
             $codigo = $_POST['codigo'];
             if (empty($codigo)) throw new Exception("El código es obligatorio");
+            $stockInicialRaw = $_POST['stock_inicial'] ?? '0';
+            if (!is_scalar($stockInicialRaw) || !is_numeric($stockInicialRaw) || !is_finite((float)$stockInicialRaw) || (float)$stockInicialRaw < 0) {
+                throw new Exception('El stock inicial debe ser un número mayor o igual a cero.');
+            }
+            $stockInicial = (float)$stockInicialRaw;
+            $stmtAlmacenes = $pdo->prepare("SELECT a.id FROM almacenes a INNER JOIN sucursales s ON s.id = a.id_sucursal WHERE a.id_sucursal = ? AND s.id_empresa = ? AND COALESCE(a.activo, 1) = 1 ORDER BY a.nombre, a.id");
+            $stmtAlmacenes->execute([$SUC_ID, $EMP_ID]);
+            $almacenesPermitidos = array_map('intval', $stmtAlmacenes->fetchAll(PDO::FETCH_COLUMN));
+            $almacenDestino = (int)($_POST['almacen_destino'] ?? 0);
+            if (!$almacenDestino && count($almacenesPermitidos) === 1) $almacenDestino = $almacenesPermitidos[0];
+            if (!in_array($almacenDestino, $almacenesPermitidos, true)) {
+                throw new Exception('Seleccione un almacén activo de la sucursal actual.');
+            }
 
             // Verificar si ya existe
             $check = $pdo->prepare("SELECT COUNT(*) FROM productos WHERE codigo = ? AND id_empresa = ?");
@@ -134,7 +149,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && in_array
 
             // Preparar Query con TODAS las columnas
             $sql = "INSERT INTO productos (
-                codigo, id_empresa, nombre, descripcion, categoria,
+                codigo, id_empresa, nombre, descripcion, categoria, proveedor,
                 codigo_barra_1, codigo_barra_2,
                 precio, costo, precio_mayorista, impuesto, activo, stock_minimo,
                 es_materia_prima, es_servicio, es_combo, unidad_medida, peso, color,
@@ -142,7 +157,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && in_array
                 es_suc1, es_suc2, es_suc3, es_suc4, es_suc5, es_suc6,
                 id_sucursal_origen
             ) VALUES (
-                ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?,
                 ?, ?,
                 ?, ?, ?, ?, 1,
                 ?, ?, ?, ?, ?, ?,
@@ -174,6 +189,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && in_array
                 }
             }
 
+            $pdo->beginTransaction();
             $stmt = $pdo->prepare($sql);
             $stmt->execute([
                 $codigo,
@@ -181,6 +197,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && in_array
                 $_POST['nombre'],
                 $_POST['descripcion'] ?? '',
                 $_POST['categoria'] ?? 'General',
+                proveedores_validar($pdo, $EMP_ID, (string)($_POST['proveedor'] ?? '')),
                 trim((string)($_POST['codigo_barra_1'] ?? '')) ?: null,
                 trim((string)($_POST['codigo_barra_2'] ?? '')) ?: null,
                 $mainPrecio,
@@ -232,39 +249,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && in_array
 
             // El catálogo POS identifica la asignación al almacén mediante esta
             // fila, incluso cuando la existencia inicial es cero.
-            try {
-                $stmtAlmacenContexto = $pdo->prepare(
-                    "SELECT id FROM almacenes
-                     WHERE id = ? AND id_empresa = ? AND id_sucursal = ?
-                       AND COALESCE(activo, 1) = 1 LIMIT 1"
-                );
-                $stmtAlmacenContexto->execute([$ALM_ID, $EMP_ID, $SUC_ID]);
-                if ($stmtAlmacenContexto->fetchColumn()) {
-                    $pdo->prepare(
-                        "INSERT INTO stock_almacen (id_almacen, id_producto, id_sucursal, cantidad)
-                         VALUES (?, ?, ?, 0)
-                         ON DUPLICATE KEY UPDATE id_sucursal = VALUES(id_sucursal)"
-                    )->execute([$ALM_ID, $codigo, $SUC_ID]);
-                }
-            } catch (Throwable $stockInitError) {
-                error_log('pos_newprod stock context warning: ' . $stockInitError->getMessage());
-            }
+            $pdo->prepare(
+                "INSERT INTO stock_almacen (id_almacen, id_producto, id_sucursal, cantidad)
+                 VALUES (?, ?, ?, 0)
+                 ON DUPLICATE KEY UPDATE id_sucursal = VALUES(id_sucursal)"
+            )->execute([$almacenDestino, $codigo, $SUC_ID]);
 
             if (isset($_POST['es_combo'])) {
                 $comboItems = json_decode($_POST['combo_items_json'] ?? '[]', true);
                 combo_save_definition($pdo, $EMP_ID, $codigo, is_array($comboItems) ? $comboItems : []);
             }
 
+            if ($stockInicial > 0) {
+                KardexEngine::registrarMovimiento(
+                    $pdo, $codigo, $almacenDestino, $stockInicial, 'ENTRADA', 'Stock inicial',
+                    null, $SUC_ID, null,
+                    (string)($_SESSION['admin_user'] ?? $_SESSION['user_name'] ?? $_SESSION['user'] ?? $_SESSION['user_id'] ?? 'Admin'),
+                    $EMP_ID
+                );
+            }
+            $pdo->commit();
+
             echo json_encode(['status' => 'success', 'msg' => 'Producto creado', 'data' => [
                 'codigo' => $codigo, 'nombre' => $_POST['nombre'], 'es_combo' => isset($_POST['es_combo']) ? 1 : 0
             ]]);
 
         } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
             echo json_encode(['status' => 'error', 'msg' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
         }
         exit;
     }
 }
+
+$proveedoresNuevoProducto = proveedores_listar($pdo, (int)($config['id_empresa'] ?? 1));
+$stmtAlmacenesNuevoProducto = $pdo->prepare("SELECT a.id, a.nombre FROM almacenes a INNER JOIN sucursales s ON s.id = a.id_sucursal WHERE a.id_sucursal = ? AND s.id_empresa = ? AND COALESCE(a.activo, 1) = 1 ORDER BY a.nombre, a.id");
+$stmtAlmacenesNuevoProducto->execute([(int)($_SESSION['id_sucursal'] ?? $config['id_sucursal'] ?? 1), (int)($_SESSION['id_empresa'] ?? $config['id_empresa'] ?? 1)]);
+$almacenesNuevoProducto = $stmtAlmacenesNuevoProducto->fetchAll(PDO::FETCH_ASSOC);
 
 if ($is_direct_access) {
     ?>
@@ -326,6 +347,10 @@ if ($is_direct_access) {
                         </div>
                     </div>
 
+                                        <div class="mb-3"><label for="qp_proveedor" class="small fw-bold">Proveedor</label>
+                        <select class="form-select" name="proveedor" id="qp_proveedor" onfocus="if (!this.dataset.cargando) { this.dataset.cargando='1'; const select=this; fetch('proveedores.php?listar=1', {cache:'no-store'}).then(r => { if (!r.ok) throw new Error(); return r.json(); }).then(items => { const valor=select.value; select.replaceChildren(new Option('Sin proveedor','')); items.forEach(p => select.add(new Option(p.nombre,p.nombre))); if (valor &amp;&amp; !items.some(p => p.nombre === valor)) select.add(new Option(valor,valor)); select.value=valor; }).catch(() => {}).finally(() => delete select.dataset.cargando); }"><option value="">Sin proveedor</option><?php foreach ($proveedoresNuevoProducto as $proveedor): ?><option value="<?= htmlspecialchars($proveedor['nombre'], ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($proveedor['nombre'], ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select>
+                        <a href="proveedores.php" target="_blank" rel="noopener" class="small">Administrar proveedores</a>
+                    </div>
                     <div class="row g-2 mb-3">
                         <div class="col-md-6">
                             <label class="small fw-bold">Código de Barras 1</label>
@@ -367,6 +392,19 @@ if ($is_direct_access) {
                             <div class="col-md-3">
                                 <label class="small fw-bold text-danger">Stock Mínimo</label>
                                 <input type="number" step="0.01" class="form-control form-control-sm" name="stock_minimo" aria-label="Stock mínimo" value="5">
+                            </div>
+                            <div class="col-md-3">
+                                <label class="small fw-bold">Stock Inicial</label>
+                                <input type="number" step="0.01" min="0" class="form-control form-control-sm" name="stock_inicial" aria-label="Stock inicial" value="0">
+                            </div>
+                            <div class="col-md-3">
+                                <label class="small fw-bold" for="qp_almacen_destino">Almacén de destino</label>
+                                <select class="form-select form-select-sm" name="almacen_destino" id="qp_almacen_destino" required>
+                                    <?php if (count($almacenesNuevoProducto) !== 1): ?><option value="">Seleccione un almacén</option><?php endif; ?>
+                                    <?php foreach ($almacenesNuevoProducto as $almacen): ?>
+                                        <option value="<?= (int)$almacen['id'] ?>"><?= htmlspecialchars($almacen['nombre'], ENT_QUOTES, 'UTF-8') ?></option>
+                                    <?php endforeach; ?>
+                                </select>
                             </div>
                         </div>
                     </div>
@@ -788,6 +826,7 @@ if ($is_direct_access) {
 </script>
 
 <?php if ($is_direct_access): ?>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>
 <?php endif; ?>

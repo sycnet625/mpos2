@@ -6,6 +6,7 @@ header('Cache-Control: no-store');
 if (($_SESSION['admin_logged_in'] ?? false) !== true || empty($_SESSION['user_id'])) {
     pos_security_error('Acceso de administrador requerido.', 403);
 }
+pos_security_enforce_session(false);
 require_once __DIR__ . '/db.php';
 $adminCheck = $pdo->prepare('SELECT rol, activo FROM users WHERE id = ? LIMIT 1');
 $adminCheck->execute([(int)$_SESSION['user_id']]);

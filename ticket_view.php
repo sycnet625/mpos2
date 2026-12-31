@@ -804,7 +804,7 @@ if ($priceView === 'mayorista') {
                 <tr><td>Teléfono:</td><td class="text-right"><?php echo htmlspecialchars($venta['cliente_telefono']); ?></td></tr>
             <?php endif; ?>
             <?php if ($cakeOptions !== null): $cakeItems = isset($cakeOptions['items']) && is_array($cakeOptions['items']) ? $cakeOptions['items'] : [$cakeOptions]; foreach ($cakeItems as $cakeIndex=>$cakeItem): ?>
-                <tr><td colspan="2"><strong>Cake <?php echo (int)$cakeIndex+1; ?></strong></td></tr>
+                <tr><td colspan="2"><strong><?php echo ($cakeItem['model'] ?? '') === 'dulce' ? 'Dulce' : 'Cake'; ?> <?php echo (int)$cakeIndex+1; ?></strong></td></tr>
                 <?php foreach (['nombre'=>'Modelo','flavor'=>'Panetela o sabor','filling'=>'Relleno','coverage'=>'Cobertura','meringue_color'=>'Color','extra'=>'Extra'] as $key=>$label): if (!empty($cakeItem[$key])): ?>
                 <tr><td><?php echo htmlspecialchars($label, ENT_QUOTES, 'UTF-8'); ?>:</td><td class="text-right"><?php echo htmlspecialchars((string)$cakeItem[$key], ENT_QUOTES, 'UTF-8'); ?></td></tr>
             <?php endif; endforeach; endforeach; endif; ?>
@@ -1502,5 +1502,6 @@ function getPriceSelectionLabel(selection) {
     }
 }
 </script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

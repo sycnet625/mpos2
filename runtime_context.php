@@ -79,7 +79,7 @@ function pw_runtime_ensure_pos_context_tables(PDO $pdo): void
             "CREATE TABLE pos_cashiers (
                 id INT(11) NOT NULL AUTO_INCREMENT,
                 nombre VARCHAR(100) NOT NULL,
-                pin VARCHAR(10) NOT NULL,
+                pin VARCHAR(255) NOT NULL,
                 rol VARCHAR(20) NOT NULL DEFAULT 'cajero',
                 id_empresa INT(11) NOT NULL,
                 id_sucursal INT(11) NOT NULL,

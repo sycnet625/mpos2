@@ -166,6 +166,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $total += $costoMensajeria;
 
             $pdo->beginTransaction();
+            $movil=$pdo->prepare("SELECT m.opciones FROM ventas_cabecera c LEFT JOIN reservas_movil_cakes m
+                ON m.venta=c.id AND m.id_empresa=c.id_empresa AND m.id_sucursal=c.id_sucursal
+                WHERE c.id=? AND c.id_empresa=? AND c.id_sucursal=? AND c.tipo_servicio='reserva' FOR UPDATE");
+            $movil->execute([$idVenta,$empID,$sucursalID]);
+            $registro=$movil->fetch(PDO::FETCH_ASSOC);
+            if (!$registro) throw new Exception('Reserva no disponible en esta sucursal.');
+            $personalizacion=json_decode($registro['opciones']??'{}',true);
+            if (!empty($personalizacion['cakes'])) {
+                $prev=$pdo->prepare("SELECT id_producto,nombre_producto,precio FROM ventas_detalle WHERE id_venta_cabecera=? ORDER BY id");
+                $prev->execute([$idVenta]);
+                $anteriores=$prev->fetchAll(PDO::FETCH_ASSOC);
+                foreach ($personalizacion['cakes'] as $pos=>$cake) {
+                    $it=$items[$pos]??[];
+                    $original=$anteriores[$pos]??[];
+                    if (($it['codigo']??null)!==($original['id_producto']??'') ||
+                        ($it['nombre']??null)!==($original['nombre_producto']??'') ||
+                        (float)($it['precio']??-1)!==(float)$original['precio'] ||
+                        (float)($it['cantidad']??0)<1 || floor((float)$it['cantidad'])!==(float)$it['cantidad']) {
+                        throw new Exception('Edita el diseño, el orden y los precios de los cakes personalizados desde la aplicación Reservas.');
+                    }
+                }
+            }
+            if (isset($personalizacion['zona'])) {
+                unset($personalizacion['zona']);
+                $pdo->prepare("UPDATE reservas_movil_cakes SET opciones=? WHERE venta=? AND id_empresa=? AND id_sucursal=?")
+                    ->execute([json_encode($personalizacion,JSON_UNESCAPED_UNICODE),$idVenta,$empID,$sucursalID]);
+            }
             $pdo->prepare("UPDATE ventas_cabecera SET
                 cliente_nombre=?, cliente_telefono=?, cliente_direccion=?, id_cliente=?,
                 fecha_reserva=?, notas=?, metodo_pago=?, total=?, abono=?, canal_origen=?
@@ -183,6 +210,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ->execute([$idVenta, $sku, floatval($it['cantidad']),
                         floatval($it['precio']), safeStr($it['nombre'], 255),
                         $sku, safeStr($it['categoria'] ?? 'General', 100)]);
+                if ($sku==='CAKE-A-MEDIDA') continue;
                 $stmtEs = $pdo->prepare("SELECT COALESCE(es_servicio,0) FROM productos WHERE codigo=?");
                 $stmtEs->execute([$sku]);
                 if (!intval($stmtEs->fetchColumn())) {
@@ -201,15 +229,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // ── VER DETALLE (para modal editar) ───────────────────────────────────
         elseif ($action === 'get_detail') {
             $idVenta = intval($input['id']);
-            $stmtH   = $pdo->prepare("SELECT * FROM ventas_cabecera WHERE id=? AND id_sucursal=?");
-            $stmtH->execute([$idVenta, $sucursalID]);
+            $stmtH   = $pdo->prepare("SELECT * FROM ventas_cabecera WHERE id=? AND id_sucursal=? AND id_empresa=?");
+            $stmtH->execute([$idVenta, $sucursalID, $empID]);
             $header  = $stmtH->fetch(PDO::FETCH_ASSOC);
             if (!$header) throw new Exception('Reserva no encontrada.');
 
             $stmtD = $pdo->prepare("SELECT id_producto AS codigo, nombre_producto AS nombre,
                 categoria_producto AS categoria, cantidad, precio
-                FROM ventas_detalle WHERE id_venta_cabecera=?");
+                FROM ventas_detalle WHERE id_venta_cabecera=? ORDER BY id");
             $stmtD->execute([$idVenta]);
+            $guardadas=$pdo->prepare('SELECT opciones FROM reservas_movil_cakes WHERE venta=? AND id_empresa=? AND id_sucursal=?');
+            $guardadas->execute([$idVenta,$empID,$sucursalID]);
+            $extras=json_decode($guardadas->fetchColumn()?:'{}',true);
+            if (isset($extras['zona'])) $header['zona']=$extras['zona'];
             echo json_encode(['status' => 'success', 'data' => array_merge($header, ['items' => $stmtD->fetchAll(PDO::FETCH_ASSOC)])]);
         }
 
@@ -228,6 +260,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->beginTransaction();
                 foreach ($items as $item) {
                     $sku = $item['id_producto'];
+                    if ($sku==='CAKE-A-MEDIDA') continue;
                     $qty = floatval($item['cantidad']);
                     $stmtEs = $pdo->prepare("SELECT es_servicio FROM productos WHERE codigo=?");
                     $stmtEs->execute([$sku]);
@@ -260,6 +293,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // ── ENVIAR A COCINA ────────────────────────────────────────────────────
         elseif ($action === 'send_to_kitchen') {
+            if (!pos_comandas_cocina_activas($config)) throw new Exception('Las comandas de cocina están desactivadas en la configuración del POS.');
             $idVenta  = intval($input['id']);
             $stmtChk  = $pdo->prepare("SELECT id FROM comandas WHERE id_venta=?");
             $stmtChk->execute([$idVenta]);
@@ -272,8 +306,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $elab = $stmtEl->fetchAll(PDO::FETCH_ASSOC);
             if (empty($elab)) throw new Exception('No hay elaborados en esta reserva.');
 
-            $pdo->prepare("INSERT INTO comandas (id_venta, items_json, estado, fecha_creacion) VALUES (?,?,'pendiente',NOW())")
-                ->execute([$idVenta, json_encode(array_map(fn($it) => ['qty' => (float)$it['cantidad'], 'name' => $it['nombre'], 'note' => 'RESERVA'], $elab))]);
+            pos_crear_comanda($pdo, $config, $idVenta,
+                array_map(fn($it) => ['qty' => (float)$it['cantidad'], 'name' => $it['nombre'], 'note' => 'RESERVA'], $elab),
+                date('Y-m-d H:i:s'));
             echo json_encode(['status' => 'success']);
         }
 
@@ -522,6 +557,8 @@ if ($filterFecha === 'hoy')     $where[] = "DATE(c.fecha_reserva)=CURDATE()";
 elseif ($filterFecha === 'semana')  $where[] = "c.fecha_reserva BETWEEN NOW() AND DATE_ADD(NOW(),INTERVAL 7 DAY)";
 elseif ($filterFecha === 'vencidas') $where[] = "c.fecha_reserva < NOW() AND (c.estado_reserva='PENDIENTE' OR c.estado_reserva IS NULL)";
 
+$where[] = 'c.id_empresa=?';
+$params[] = $empID;
 $whereSQL = implode(' AND ', $where);
 
 // KPIs
@@ -549,6 +586,7 @@ $sqlMain = "SELECT c.id, c.cliente_nombre, c.cliente_telefono, c.cliente_direcci
     COALESCE(c.estado_pago,'pendiente') AS estado_pago,
     c.codigo_pago, COALESCE(c.sin_existencia,0) AS sin_existencia, c.id_cliente,
     COALESCE(c.canal_origen,'POS') AS canal_origen,
+    (SELECT mc.opciones FROM reservas_movil_cakes mc WHERE mc.venta=c.id AND mc.id_empresa=c.id_empresa AND mc.id_sucursal=c.id_sucursal) AS disenos_movil,
     COUNT(d.id) AS num_items,
     GROUP_CONCAT(CONCAT(FORMAT(d.cantidad,0),'× ',d.nombre_producto) SEPARATOR ', ') AS resumen_items,
     (SELECT COUNT(*) FROM comandas com WHERE com.id_venta=c.id) AS en_cocina
@@ -638,6 +676,18 @@ $renderRows = function() use ($reservas) {
         <span title="<?= htmlspecialchars($r['resumen_items'] ?? '') ?>">
             <?= htmlspecialchars(mb_strimwidth($r['resumen_items'] ?? 'Sin items', 0, 55, '…')) ?>
         </span>
+        <?php if (($_SESSION['admin_logged_in']??false)===true):
+            $personalizacion=json_decode($r['disenos_movil']??'{}',true);
+            foreach ($personalizacion['cakes']??[] as $i=>$cake): ?>
+            <details><summary class="text-primary">Diseño del cake <?= (int)$i+1 ?></summary>
+                <?= htmlspecialchars($cake['descripcion']) ?><br>
+                <?= htmlspecialchars($cake['tema']??'') ?><br>
+                <?= htmlspecialchars($cake['dedicatoria']??'') ?>
+                <?php if (!empty($cake['referencia'])): ?>
+                    <a target="_blank" rel="noopener" href="reservas_movil_imagen.php?ref=<?= rawurlencode($cake['referencia']) ?>">Ver imagen</a>
+                <?php endif; ?>
+            </details>
+        <?php endforeach; endif; ?>
         <?php if ($r['en_cocina']): ?>
         <div><span class="badge bg-info text-dark mt-1" style="font-size:.6rem;"><i class="fas fa-fire-alt me-1"></i>Cocina</span></div>
         <?php endif; ?>
@@ -681,7 +731,7 @@ $renderRows = function() use ($reservas) {
             <button class="btn btn-outline-success fw-bold" onclick="confirmarPago(<?= $r['id'] ?>)" title="Confirmar transferencia"><i class="fas fa-check-double"></i></button>
             <button class="btn btn-outline-danger fw-bold" onclick="rechazarPago(<?= $r['id'] ?>)" title="Rechazar transferencia"><i class="fas fa-ban"></i></button>
             <?php endif; ?>
-            <?php if ($canal !== 'Web Cakes' && $esHoy && !$r['en_cocina']): ?>
+            <?php if (pos_comandas_cocina_activas($config) && $canal !== 'Web Cakes' && $esHoy && !$r['en_cocina']): ?>
             <button class="btn btn-outline-info" onclick="enviarACocina(<?= $r['id'] ?>)" title="Enviar a cocina"><i class="fas fa-fire-alt"></i></button>
             <?php endif; ?>
             <?php if ($canal === 'Web Cakes'): ?>
@@ -801,6 +851,9 @@ if (isset($_GET['ajax'])) {
                 <button class="btn btn-outline-light" onclick="printReport()"><i class="fas fa-print me-1"></i>Reporte Stock</button>
                 <button class="btn btn-outline-light" id="btnMultiPrint" onclick="toggleMultiPrint()"><i class="fas fa-th-large me-1"></i>Imprimir múltiple</button>
                 <button class="btn btn-outline-light" onclick="importICS()"><i class="fas fa-file-import me-1"></i>Importar .ICS</button>
+                <?php if (($_SESSION['admin_logged_in'] ?? false) === true): ?>
+                <a href="rmt.php" class="btn btn-outline-light"><i class="fas fa-map-marker-alt me-1"></i>Terminales y mapa</a>
+                <?php endif; ?>
                 <a href="crm_clients.php" class="btn btn-outline-light"><i class="fas fa-users me-1"></i>CRM</a>
                 <a href="<?= $cakesOnly ? 'reservas.php' : 'reservas.php?cakes=1' ?>" class="btn btn-outline-light"><i class="fas fa-birthday-cake me-1"></i><?= $cakesOnly ? 'Todas las reservas' : 'Pedidos de Cakes' ?></a>
                 <a href="dashboard.php" class="btn btn-outline-light"><i class="fas fa-home me-1"></i>Volver</a>
@@ -1336,7 +1389,8 @@ async function openForm(id) {
         const rawDir = d.cliente_direccion || '';
         const mensPatt = /^\[MENSAJERÍA:\s*([^\-\]]+?)\s*-\s*([^\]]+?)\]\s*/;
         const mensMatch = rawDir.match(mensPatt);
-        if (mensMatch) {
+        if (mensMatch || d.zona) {
+            const [municipio,barrio] = d.zona ? d.zona.split(' · ') : mensMatch.slice(1);
             document.getElementById('fClienteDir').value = rawDir.replace(mensPatt, '').trim();
             document.getElementById('fMensajeria').checked = true;
             document.getElementById('mensajeriaBox').style.display = 'block';
@@ -1347,9 +1401,10 @@ async function openForm(id) {
             document.getElementById('fMensajeriaBadge').textContent = 'guardado';
             // Cargar listas y preseleccionar municipio/barrio
             await loadMunicipiosRes();
-            document.getElementById('fMunicipio').value = mensMatch[1].trim();
+            document.getElementById('fMunicipio').value = municipio.trim();
             await loadBarriosRes();
-            document.getElementById('fBarrio').value = mensMatch[2].trim();
+            document.getElementById('fBarrio').value = barrio.trim();
+            document.getElementById('fCostoMensajeria').value = mensajeriaCost.toFixed(2);
         } else {
             document.getElementById('fClienteDir').value = rawDir;
         }
@@ -1360,11 +1415,9 @@ async function openForm(id) {
         // Verificar si cliente existe en CRM
         if (d.cliente_telefono) checkClienteByTel(d.cliente_telefono);
         if (d.fecha_reserva) {
-            const dt = new Date(d.fecha_reserva.replace(' ','T'));
-            document.getElementById('fFechaReserva').value =
-                dt.toISOString().slice(0,16);
+            document.getElementById('fFechaReserva').value = d.fecha_reserva.replace(' ','T').slice(0,16);
         }
-        (d.items || []).forEach(it => addLine({...it, stock: 99}));
+        (d.items || []).forEach(it => addLine({...it, stock: 99}, true));
     } else {
         document.getElementById('formModalTitle').innerHTML = '<i class="fas fa-calendar-plus me-2"></i>Nueva Reserva';
         // Default: mañana a mediodía
@@ -1426,6 +1479,7 @@ async function saveReserva() {
 
     const payload = {
         action:           id ? 'update' : 'create',
+        csrf_token:       cakeAdminCsrf,
         id:               id ? parseInt(id) : undefined,
         cliente_nombre:   nombre,
         cliente_telefono: document.getElementById('fClienteTel').value.trim(),
@@ -1452,8 +1506,8 @@ async function saveReserva() {
 }
 
 // ── Líneas de producto ──────────────────────────────────────────────────────
-function addLine(prod) {
-    const existing = lineItems.findIndex(i => i.codigo === prod.codigo);
+function addLine(prod, guardado=false) {
+    const existing = guardado ? -1 : lineItems.findIndex(i => i.codigo === prod.codigo);
     if (existing >= 0) {
         lineItems[existing].cantidad += 1;
     } else {
@@ -1461,7 +1515,7 @@ function addLine(prod) {
             codigo:      prod.codigo,
             nombre:      prod.nombre,
             categoria:   prod.categoria || 'General',
-            cantidad:    1,
+            cantidad:    guardado ? parseFloat(prod.cantidad) : 1,
             precio:      parseFloat(prod.precio),
             stock:       parseFloat(prod.stock ?? 99),
             es_servicio: parseInt(prod.es_servicio ?? 0)
@@ -1716,7 +1770,7 @@ function verTicket(id, deuda) {
 async function procesarAccion(id, action) {
     const labels = {complete:'¿Marcar como ENTREGADA esta reserva? Se registrará en Kardex.', cancel:'¿CANCELAR esta reserva?'};
     if (!confirm(labels[action] || '¿Confirmar acción?')) return;
-    const res  = await fetch('reservas.php', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id, action})});
+    const res  = await fetch('reservas.php', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id, action, csrf_token:cakeAdminCsrf})});
     const data = await res.json();
     if (data.status === 'success') {
         showToast(action==='complete' ? '✓ Reserva entregada. Kardex actualizado.' : '✓ Reserva cancelada.');
@@ -1747,7 +1801,7 @@ async function rechazarPago(id) {
 }
 async function enviarACocina(id) {
     if (!confirm('¿Enviar los productos elaborados de esta reserva a cocina?')) return;
-    const res  = await fetch('reservas.php', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id, action:'send_to_kitchen'})});
+    const res  = await fetch('reservas.php', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id, action:'send_to_kitchen', csrf_token:cakeAdminCsrf})});
     const data = await res.json();
     if (data.status === 'success') { showToast('✓ Pedido enviado a cocina.'); reloadTable(); }
     else showToast('Error: ' + data.msg, 'danger');
@@ -1923,7 +1977,7 @@ async function saveEstado() {
         const res  = await fetch('reservas.php', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({action: 'update_estado', id: parseInt(id), estado, nota})
+            body: JSON.stringify({action: 'update_estado', id: parseInt(id), estado, nota, csrf_token: cakeAdminCsrf})
         });
         const data = await res.json();
         if (data.status === 'success') {

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Jurassic RTS/RPG - Guerra de Colmenas V.27</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="assets/vendor/tailwind/tailwind-3.4.17.js"></script>
     <style>
         body { margin: 0; overflow: hidden; background: #010409; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: white; }
         canvas#gameCanvas { display: block; cursor: crosshair; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1; }
@@ -775,6 +775,7 @@
             }
         }, 1000);
     </script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>
 

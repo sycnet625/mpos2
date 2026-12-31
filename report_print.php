@@ -658,7 +658,7 @@ if (!empty($tickets)) {
     </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="assets/js/chart.umd.js"></script>
 <script>
     const familyPieLabels = <?php echo json_encode(array_keys($summaryFamilies), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); ?>;
     const familyPieValues = <?php echo json_encode(array_map(static function ($row) { return round(floatval($row['total'] ?? 0), 2); }, array_values($summaryFamilies)), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); ?>;
@@ -718,5 +718,6 @@ if (!empty($tickets)) {
         buildPieChart('categoryPieChart', categoryPieLabels, categoryPieValues);
     });
 </script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

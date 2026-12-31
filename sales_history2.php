@@ -299,8 +299,8 @@ try {
     <title>Reporte Financiero Contable</title>
     <link href="assets/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/all.min.css">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.0.0"></script>
+    <script src="assets/js/chart.umd.js"></script>
+    <script src="assets/js/chartjs-plugin-datalabels.min.js"></script>
     <style>
         body { background-color: #f0f2f5; font-family: 'Segoe UI', sans-serif; }
         .session-card { border-left: 5px solid #0d6efd; margin-bottom: 20px; transition: all 0.2s; }

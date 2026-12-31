@@ -276,5 +276,6 @@ body { font-family: 'Courier New', monospace; font-size: 11px; background: #f0f0
 <?php endforeach; ?>
 </div>
 
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

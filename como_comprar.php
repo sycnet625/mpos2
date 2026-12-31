@@ -924,5 +924,6 @@ $TARIFA_KM = floatval($config['mensajeria_tarifa_km'] ?? 150);
 </div>
 
 <script src="assets/js/bootstrap.bundle.min.js"></script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

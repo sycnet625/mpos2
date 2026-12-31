@@ -606,5 +606,6 @@ require_once 'config_loader.php';
     document.getElementById('nextMonth').onclick = () => { viewMonth++; if(viewMonth>11){viewMonth=0; viewYear++;} renderCalendar(viewMonth, viewYear); };
     document.getElementById('todayBtn').onclick = () => { const n=new Date(); viewMonth=n.getMonth(); viewYear=n.getFullYear(); renderCalendar(viewMonth, viewYear); };
   </script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

@@ -1,5 +1,5 @@
 // ==========================================
-// SISTEMA OFFLINE V10 - CORREGIDO
+// SISTEMA OFFLINE POS V2.93
 // ==========================================
 
 if (typeof window.posOfflineLoaded === 'undefined') {
@@ -138,7 +138,7 @@ if (typeof window.posOfflineLoaded === 'undefined') {
             // Solo recordar al operador que autenticó este terminal.
             const store = tx.objectStore('cajeros');
             store.clear();
-            const record = {nombre: data.cajero, rol: data.rol, id_empresa: data.id_empresa,
+            const record = {nombre: data.cajero, rol: data.rol, id_empresa: data.id_empresa, appearance_id: data.appearance_id,
                 id_sucursal: data.id_sucursal, id_almacen: data.id_almacen,
                 salt, verifier, expiresAt: Date.now() + 24 * 60 * 60 * 1000};
             store.put(record);
@@ -178,13 +178,17 @@ if (typeof window.posOfflineLoaded === 'undefined') {
 
         // SESION DE CAJA
         async saveCajaSession(session) {
-            if (!this.db) return;
+            if (!this.db) return false;
             try {
                 const tx = this.db.transaction(['caja_session'], 'readwrite');
-                tx.objectStore('caja_session').put({ id: 'current', ...session, timestamp: Date.now() });
-                return new Promise(resolve => tx.oncomplete = () => resolve());
+                tx.objectStore('caja_session').put({ ...session, id: 'current', timestamp: Date.now() });
+                return new Promise(resolve => {
+                    tx.oncomplete = () => resolve(true);
+                    tx.onerror = tx.onabort = () => resolve(false);
+                });
             } catch(e) {
                 console.error('Error guardando sesion:', e);
+                return false;
             }
         }
         
@@ -223,17 +227,21 @@ if (typeof window.posOfflineLoaded === 'undefined') {
             if (!this.db) return;
             const tx = this.db.transaction(['cart_state'], 'readwrite');
             tx.objectStore('cart_state').delete('current');
+            return new Promise((resolve, reject) => {
+                tx.oncomplete = () => resolve();
+                tx.onerror = tx.onabort = () => reject(tx.error || new Error('No se pudo limpiar el carrito local'));
+            });
         }
 
         // VENTAS OFFLINE
         async saveOfflineSale(sale) {
-            if (!this.db) return null;
+            if (!this.db) throw new Error('Base local no disponible');
             const tx = this.db.transaction(['offline_sales'], 'readwrite');
-            const saleData = { ...sale, timestamp: Date.now(), synced: false };
+            const saleData = { ...sale, timestamp: Number(sale.timestamp) || Date.now(), synced: false };
             const req = tx.objectStore('offline_sales').add(saleData);
             return new Promise((resolve, reject) => {
-                req.onsuccess = () => resolve(req.result);
-                req.onerror = () => reject(req.error);
+                tx.oncomplete = () => resolve(req.result);
+                tx.onabort = tx.onerror = () => reject(tx.error || req.error);
             });
         }
         
@@ -242,14 +250,14 @@ if (typeof window.posOfflineLoaded === 'undefined') {
             const tx = this.db.transaction(['offline_sales'], 'readonly');
             const store = tx.objectStore('offline_sales');
             
-            return new Promise(resolve => {
+            return new Promise((resolve, reject) => {
                 const req = store.getAll();
                 req.onsuccess = () => {
                     const all = req.result || [];
                     const pending = all.filter(s => s.synced !== true);
                     resolve(pending);
                 };
-                req.onerror = () => resolve([]);
+                req.onerror = () => reject(req.error || new Error('No se pudieron leer los tickets pendientes'));
             });
         }
         
@@ -258,7 +266,10 @@ if (typeof window.posOfflineLoaded === 'undefined') {
             const tx = this.db.transaction(['offline_sales'], 'readwrite');
             const store = tx.objectStore('offline_sales');
             store.delete(id);
-            return new Promise(resolve => tx.oncomplete = () => resolve());
+            return new Promise((resolve, reject) => {
+                tx.oncomplete = () => resolve();
+                tx.onabort = tx.onerror = () => reject(tx.error || new Error('No se pudo eliminar el ticket local'));
+            });
         }
         
         async getPendingCount() {
@@ -378,6 +389,7 @@ if (typeof window.posOfflineLoaded === 'undefined') {
         try {
             await window.posCache.init();
             await window.posCache.hydrateProductsFromLocalStorage();
+            if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
             window.connectionMonitor.start();
             console.log('Sistema offline inicializado');
         } catch(e) {

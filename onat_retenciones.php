@@ -163,5 +163,6 @@ $totRet   = array_sum(array_column($rows, 'monto_retenido'));
         </table>
     </div></div>
 </div>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

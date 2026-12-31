@@ -1,0 +1,10 @@
+[Unit]
+Description=Limpiar periódicamente las métricas web de PalWeb
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=palweb-metricas-purge.service
+
+[Install]
+WantedBy=timers.target

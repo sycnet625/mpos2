@@ -217,6 +217,10 @@ if (!function_exists('shop_skin_all')) {
     // Permite servir fuentes sin internet (LAN offline).
     function shop_skin_local_font_css(string $fontGoogle): string {
         static $map = [
+            'Roboto' => 'editor-fonts.css', 'Lato' => 'editor-fonts.css',
+            'Montserrat' => 'editor-fonts.css', 'Open+Sans' => 'editor-fonts.css',
+            'Open Sans' => 'editor-fonts.css', 'Nunito' => 'editor-fonts.css',
+            'Raleway' => 'editor-fonts.css',
             'Inter'            => 'inter.css',
             'Playfair+Display' => 'playfair.css',
             'Playfair Display' => 'playfair.css',
@@ -248,6 +252,10 @@ if (!function_exists('shop_skin_all')) {
             // Servir fuentes en local — sin petición a fonts.googleapis.com
             $localFiles = [];
             static $fontMap = [
+                'Roboto' => 'editor-fonts.css', 'Lato' => 'editor-fonts.css',
+                'Montserrat' => 'editor-fonts.css', 'Open+Sans' => 'editor-fonts.css',
+                'Open Sans' => 'editor-fonts.css', 'Nunito' => 'editor-fonts.css',
+                'Raleway' => 'editor-fonts.css',
                 'Inter'            => 'inter.css',
                 'Playfair+Display' => 'playfair.css',
                 'Playfair Display' => 'playfair.css',

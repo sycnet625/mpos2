@@ -162,5 +162,6 @@ try {
 </script>
 
 <!-- (Aquí iría el resto del HTML del POS original) -->
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

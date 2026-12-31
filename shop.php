@@ -26,7 +26,7 @@ ob_start();
 // ── Cabeceras de Seguridad HTTP ──────────────────────────────────────────────
 // Content-Security-Policy: los scripts e inline-styles son necesarios por la
 // arquitectura monolítica; migrar a nonces/hashes en refactorización futura.
-header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.google-analytics.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://www.google-analytics.com https://analytics.google.com https://www.googletagmanager.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
 // HTTP/2: informa al cliente que el servidor soporta h2 en el puerto 443.
 // La habilitación real del protocolo requiere configuración en Nginx/Apache.
 header("Alt-Svc: h2=\":443\"; ma=86400");
@@ -55,6 +55,17 @@ require_once 'combo_helper.php';
 $EMP_ID = intval($config['id_empresa']);
 $SUC_ID = intval($config['id_sucursal']);
 $ALM_ID = intval($config['id_almacen']);
+// El catálogo puede mostrar las asignaciones de otra sucursal sin alterar precios ni inventario.
+$CATALOGO_SUC_ID = $SUC_ID;
+try {
+    $catalogStmt = $pdo->prepare("SELECT sucursal_catalogo FROM web_catalogo_config WHERE id_empresa=? AND id_sucursal=?");
+    $catalogStmt->execute([$EMP_ID, $SUC_ID]);
+    $catalogSucursal = (int) $catalogStmt->fetchColumn();
+    if ($catalogSucursal >= 1 && $catalogSucursal <= 6) $CATALOGO_SUC_ID = $catalogSucursal;
+} catch (PDOException $e) {
+    // La configuración es opcional en instalaciones que aún no la han creado.
+}
+
 
 // Skin activo para esta sucursal
 $ACTIVE_SKIN_ID   = shop_skin_for_sucursal($SUC_ID, $config);
@@ -329,7 +340,7 @@ if (isset($_GET['ajax_search'])) {
         
         $stmt = $pdo->prepare($sql);
         $stmt->execute([
-            $ALM_ID, $SUC_ID, $EMP_ID, $SUC_ID,
+            $ALM_ID, $SUC_ID, $EMP_ID, $CATALOGO_SUC_ID,
             $searchPattern, $searchPattern, $searchPattern,
             $q, $q, $searchStart
         ]);
@@ -369,7 +380,7 @@ try {
                AND (sucursales_web = '' OR sucursales_web IS NULL OR FIND_IN_SET(?, sucursales_web) > 0)
                ORDER BY categoria";
     $catStmt = $pdo->prepare($catSql);
-    $catStmt->execute([$EMP_ID, $SUC_ID]);
+    $catStmt->execute([$EMP_ID, $CATALOGO_SUC_ID]);
     $cats = $catStmt->fetchAll(PDO::FETCH_COLUMN);
 } catch (Exception $e) {
     $cats = [];
@@ -394,7 +405,7 @@ try {
               AND p.id_empresa = ?
               AND (p.sucursales_web = '' OR p.sucursales_web IS NULL OR FIND_IN_SET(?, p.sucursales_web) > 0)";
 
-    $params = [$ALM_ID, $SUC_ID, $EMP_ID, $SUC_ID];
+    $params = [$ALM_ID, $SUC_ID, $EMP_ID, $CATALOGO_SUC_ID];
 
     if ($catFilter) {
         $sql .= " AND p.categoria = ?";
@@ -957,34 +968,6 @@ if (!ini_get('zlib.output_compression') && str_contains($_SERVER['HTTP_ACCEPT_EN
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<!-- Google Analytics — cargado en idle para no bloquear FCP/LCP -->
-<script>
-  window.dataLayer = window.dataLayer || [];
-  window.gtag = function(){dataLayer.push(arguments);};
-  // Cola de eventos antes de que cargue el script real
-  gtag('js', new Date());
-  gtag('config', 'G-ZM015S9N6M', {send_page_view: false});
-
-  function _loadGA() {
-    if (window._gaLoaded) return;
-    window._gaLoaded = true;
-    var s = document.createElement('script');
-    s.src = 'https://www.googletagmanager.com/gtag/js?id=G-ZM015S9N6M';
-    s.async = true;
-    s.onload = function(){ gtag('event', 'page_view'); };
-    document.head.appendChild(s);
-  }
-
-  if ('requestIdleCallback' in window) {
-    requestIdleCallback(_loadGA, {timeout: 4000});
-  } else {
-    // Fallback: carga tras primer evento de usuario o a los 4s
-    ['pointerdown','touchstart','scroll','keydown'].forEach(function(e){
-      window.addEventListener(e, _loadGA, {once:true, passive:true});
-    });
-    setTimeout(_loadGA, 4000);
-  }
-</script>
 
     <meta charset="UTF-8">
     <base href="<?php echo htmlspecialchars($shopDocumentBase); ?>">
@@ -2197,7 +2180,7 @@ if (!ini_get('zlib.output_compression') && str_contains($_SERVER['HTTP_ACCEPT_EN
                     • <code>activo = 1</code><br>
                     • <code>es_web = 1</code><br>
                     • <code>id_empresa = <?= $EMP_ID ?></code><br>
-                    • <code>sucursales_web</code> vacío o contenga "<?= $SUC_ID ?>"
+                    • <code>sucursales_web</code> vacío o contenga "<?= $CATALOGO_SUC_ID ?>"
                 </div>
             </div>
         <?php endif; ?>
@@ -5592,6 +5575,7 @@ async function saveShopTipoToCache(tipo) {
 }
 
 async function subscribeShopPush() {
+    if (<?= json_encode(palweb_solo_lan()) ?>) return;
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
         alert('Tu navegador no soporta notificaciones push.');
         return;
@@ -5684,6 +5668,7 @@ async function handleShopBellClick() {
 }
 
 async function initShopPush() {
+    if (<?= json_encode(palweb_solo_lan()) ?>) return;
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
     const wrap = document.getElementById('shopPushBell');
     if (wrap) wrap.style.display = 'block';
@@ -5923,5 +5908,6 @@ function restoreAbandonedCart(banner) {
 </script>
 
 </main><!-- /#main-content -->
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

@@ -13,6 +13,7 @@ require_once 'pos_security.php';
 pos_security_bootstrap_session();
 require_once 'db.php';
 require_once 'pos_audit.php';
+require_once __DIR__ . '/pos_sync_core.php';
 
 $kardexAvailable = false;
 if (file_exists('kardex_engine.php')) {
@@ -130,11 +131,12 @@ try {
         (uuid_venta, fecha, total, metodo_pago, id_sucursal, id_empresa, id_almacen,
          tipo_servicio, cliente_nombre, id_caja, id_sesion_caja, id_venta_original,
          motivo_anulacion, anulada_por, anulada_en, canal_origen)
-        VALUES (?, NOW(), ?, 'Devolución', ?, ?, ?, 'devolucion', 'DEVOLUCIÓN', ?, ?, ?, ?, ?, NOW(), 'POS')";
+        VALUES (?, NOW(), ?, ?, ?, ?, ?, 'devolucion', 'DEVOLUCIÓN', ?, ?, ?, ?, ?, NOW(), 'POS')";
     $stmtHead = $pdo->prepare($sqlHead);
     $stmtHead->execute([
         $uuid,
         -1 * abs(floatval($venta['total'])),
+        $venta['metodo_pago'],
         $venta['id_sucursal'] ?: $config['id_sucursal'],
         $empresaSesion,
         $venta['id_almacen'] ?: $config['id_almacen'],
@@ -175,6 +177,7 @@ try {
         }
     }
 
+    pos_sync_venta($pdo,$empresaSesion,$sucursalSesion,(int)$newHeadId);
     $pdo->commit();
 
     // ── 13. Auditoría (fuera de transacción) ──────────────────────────────────

@@ -1,0 +1,10 @@
+[Unit]
+Description=Revisar cada hora la retención de 7 días de las comandas
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=palweb-comandas-archivo.service
+
+[Install]
+WantedBy=timers.target

@@ -612,5 +612,6 @@ function print_report_family_label(string $name): string
     </div>
 </div>
 <center><small>Generado por <?= htmlspecialchars(config_loader_system_name()) ?> 3.0</small></center>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

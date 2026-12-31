@@ -1,6 +1,6 @@
 <?php
 // ARCHIVO: /var/www/palweb/api/pos_save.php
-// VERSIÓN: 4.6 (FIX: GUARDA VENTAS_PAGOS PARA KPIS MIXTOS)
+// VERSIÓN POS: 2.93 - Registro y sincronización de ventas
 
 ini_set('display_errors', 0);
 ini_set('log_errors', 1);
@@ -14,6 +14,7 @@ require_once 'config_loader.php';
 require_once 'push_notify.php';
 require_once 'pos_audit.php';
 require_once 'combo_helper.php';
+require_once __DIR__ . '/pos_sync_core.php';
 
 // Verificar motor de inventario
 $kardexAvailable = false;
@@ -93,6 +94,50 @@ try {
         }
     } catch (PDOException $e) {
         // Si la tabla no existe en una instalación vieja, continuar con el contexto resuelto.
+    }
+
+    // Consultar antes de descartar una copia local: la respuesta de una venta
+    // anterior pudo perderse después de que el servidor la registrara.
+    if (($input['action'] ?? '') === 'consultar_venta_pendiente') {
+        $consultaUuid = pos_security_clean_text($input['uuid'] ?? '', 80);
+        if ($consultaUuid === '') throw new Exception('Falta la referencia del ticket.');
+        $stmt = $pdo->prepare('SELECT id FROM ventas_cabecera WHERE uuid_venta = ? AND id_empresa = ? AND id_sucursal = ? AND id_almacen = ? LIMIT 1');
+        $stmt->execute([$consultaUuid, $idEmpresa, $idSucursal, $idAlmacen]);
+        $ventaId = $stmt->fetchColumn();
+        echo json_encode(['status' => 'success', 'registrada' => $ventaId !== false, 'id' => $ventaId !== false ? (int)$ventaId : null]);
+        exit;
+    }
+
+    if (($input['action'] ?? '') === 'autorizar_reversion_pendiente') {
+        if (empty($_SESSION['admin_logged_in']) && !in_array((string)($_SESSION['pos_rol'] ?? ''), ['admin', 'supervisor'], true)) {
+            throw new Exception('La reversión requiere una sesión de supervisor o administrador.');
+        }
+        $ref = pos_security_clean_text($input['uuid'] ?? '', 80);
+        $motivo = pos_security_clean_text($input['motivo'] ?? '', 250);
+        if ($ref === '' || $motivo === '') throw new Exception('Indique la referencia y el motivo.');
+        $check = $pdo->prepare('SELECT id FROM ventas_cabecera WHERE uuid_venta = ? LIMIT 1');
+        $check->execute([$ref]);
+        if ($check->fetchColumn()) throw new Exception('La venta ya está registrada; no se puede descartar la copia.');
+        log_audit($pdo, 'REVERSION_PENDIENTE_AUTORIZADA', (string)($_SESSION['cajero'] ?? $_SESSION['admin_user'] ?? 'Supervisor'), [
+            'uuid' => $ref, 'motivo' => $motivo, 'id_empresa' => $idEmpresa, 'id_sucursal' => $idSucursal, 'id_almacen' => $idAlmacen,
+        ]);
+        echo json_encode(['status' => 'success']);
+        exit;
+    }
+
+    // Confirmar un reintento antes de volver a validar sesión de caja o precios.
+    $retryUuid = pos_security_clean_text($input['uuid'] ?? '', 80);
+    if ($retryUuid !== '') {
+        $stmtRetry = $pdo->prepare('SELECT id, id_empresa, id_sucursal, id_almacen FROM ventas_cabecera WHERE uuid_venta = ? LIMIT 1');
+        $stmtRetry->execute([$retryUuid]);
+        $existing = $stmtRetry->fetch(PDO::FETCH_ASSOC);
+        if ($existing) {
+            if ((int)$existing['id_empresa'] !== $idEmpresa || (int)$existing['id_sucursal'] !== $idSucursal || (int)$existing['id_almacen'] !== $idAlmacen) {
+                throw new Exception('La referencia pertenece a otro contexto POS.');
+            }
+            echo json_encode(['status' => 'success', 'id' => (int)$existing['id'], 'uuid' => $retryUuid, 'msg' => 'Venta ya registrada']);
+            exit;
+        }
     }
 
     // 3. Preparar Datos Generales
@@ -328,11 +373,11 @@ try {
     $kardex = ($kardexAvailable) ? new KardexEngine($pdo) : null;
 
     // A. Verificar Duplicados (Idempotencia)
-    $stmtCheck = $pdo->prepare("SELECT id FROM ventas_cabecera WHERE uuid_venta = ?");
-    $stmtCheck->execute([$uuid]);
-    if ($stmtCheck->fetch()) {
+    $stmtCheck = $pdo->prepare("SELECT id FROM ventas_cabecera WHERE uuid_venta = ? AND id_empresa = ? AND id_sucursal = ? AND id_almacen = ?");
+    $stmtCheck->execute([$uuid, $idEmpresa, $idSucursal, $idAlmacen]);
+    if ($existingId = $stmtCheck->fetchColumn()) {
         $pdo->commit();
-        echo json_encode(['status' => 'success', 'id' => 0, 'msg' => 'Venta ya registrada']);
+        echo json_encode(['status' => 'success', 'id' => (int)$existingId, 'uuid' => $uuid, 'msg' => 'Venta ya registrada']);
         exit;
     }
 
@@ -407,7 +452,11 @@ try {
         if ((string)$duplicateError->getCode() === '23000'
             && stripos($duplicateError->getMessage(), 'uuid') !== false) {
             if ($pdo->inTransaction()) $pdo->rollBack();
-            echo json_encode(['status' => 'success', 'id' => 0, 'uuid' => $uuid, 'msg' => 'Venta ya registrada']);
+            $stmtDuplicate = $pdo->prepare('SELECT id FROM ventas_cabecera WHERE uuid_venta = ? AND id_empresa = ? AND id_sucursal = ? AND id_almacen = ? LIMIT 1');
+            $stmtDuplicate->execute([$uuid, $idEmpresa, $idSucursal, $idAlmacen]);
+            $duplicateId = $stmtDuplicate->fetchColumn();
+            if (!$duplicateId) throw new Exception('La referencia ya existe en otro contexto POS.');
+            echo json_encode(['status' => 'success', 'id' => (int)$duplicateId, 'uuid' => $uuid, 'msg' => 'Venta ya registrada']);
             exit;
         }
         throw $duplicateError;
@@ -467,6 +516,13 @@ try {
     // Bloquea las filas de stock durante la venta para evitar dos cobros
     // simultáneos que consuman la misma existencia.
     $stmtStock = $pdo->prepare("SELECT cantidad FROM stock_almacen WHERE id_producto = ? AND id_almacen = ? AND id_sucursal = ? FOR UPDATE");
+    $movimientosSync = [];
+    $capturarSync = null;
+    if (pos_sync_es_origen($idEmpresa,$idSucursal)) {
+        $capturarSync = static function (array $movimiento) use (&$movimientosSync): void {
+            $movimientosSync[] = $movimiento;
+        };
+    }
     foreach ($resolvedSale['inventory_items'] as $resolvedItem) {
         $realSku = $resolvedItem['id'];
         $realQty = floatval($resolvedItem['qty'] ?? 0);
@@ -507,7 +563,8 @@ try {
                 $fechaVenta,
                 $idAlmacen,
                 $idSucursal,
-                $idEmpresa
+                $idEmpresa,
+                $capturarSync
             );
             if ($registered !== true) {
                 throw new Exception("No se pudo registrar el movimiento de kardex para {$realSku}.");
@@ -525,8 +582,7 @@ try {
 
     // E. Guardar Comanda
     if (!empty($itemsCocina) && $tipoServicio !== 'reserva') {
-        $stmtCom = $pdo->prepare("INSERT INTO comandas (id_venta, items_json, estado, fecha_creacion) VALUES (?, ?, 'pendiente', ?)");
-        $stmtCom->execute([$idVenta, json_encode($itemsCocina), $fechaVenta]);
+        pos_crear_comanda($pdo, $config, $idVenta, $itemsCocina, $fechaVenta);
     }
 
     // F. Actualizar sin_existencia si aplica
@@ -535,6 +591,7 @@ try {
             ->execute([$idVenta]);
     }
 
+    pos_sync_venta($pdo,$idEmpresa,$idSucursal,(int)$idVenta,$movimientosSync);
     $pdo->commit();
 
     // F-2. Audit de descuentos (fuera de transacción — silencioso)
@@ -625,7 +682,7 @@ try {
             );
         }
         // Nueva comanda a cocina
-        if (!empty($itemsCocina) && $tipoServicio !== 'reserva') {
+        if (pos_comandas_cocina_activas($config) && !empty($itemsCocina) && $tipoServicio !== 'reserva') {
             $resumenCocina = implode(', ', array_map(fn($i) => $i['qty'] . '× ' . $i['name'], array_slice($itemsCocina, 0, 3)));
             push_notify($pdo, 'cocina',
                 '🍳 Nueva comanda #' . $idVenta,

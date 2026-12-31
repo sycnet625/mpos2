@@ -1,0 +1,10 @@
+[Unit]
+Description=Sincronización de PalWeb entre sucursal LAN y central
+
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www
+ExecStart=/usr/bin/php /var/www/pos_sync_job.php --programado
+TimeoutStartSec=20min

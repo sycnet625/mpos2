@@ -4,10 +4,21 @@
 // ---------------------------------------------------------
 // 🔒 SEGURIDAD: VERIFICACIÓN DE SESIÓN
 // ---------------------------------------------------------
-session_start();
+require_once __DIR__ . '/pos_security.php';
+pos_security_bootstrap_session();
+header('Cache-Control: no-store');
 if (!isset($_SESSION['admin_logged_in']) || $_SESSION['admin_logged_in'] !== true) {
     header('Location: login.php');
     exit;
+}
+if (pos_canon_session_expired()) {
+    pos_canon_clear_authentication();
+    header('Location: login.php');
+    exit;
+}
+pos_security_enforce_session(false);
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+    pos_security_require_csrf($_POST);
 }
 
 ini_set('display_errors', 0);
@@ -16,6 +27,10 @@ error_reporting(E_ALL);
 // CONEXIÓN BD (Para obtener categorías disponibles)
 require_once 'db.php';
 require_once 'config_loader.php';
+require_once 'pos_lan_config.php';
+require_once 'pos_security.php';
+require_once __DIR__ . '/pos_pin_helpers.php';
+$lanCsrfToken = pos_security_ensure_csrf_token();
 
 function poscfg_legacy_optimize_uploaded_web_image(string $tmpFile, string $targetPath, int $maxWidth, int $maxHeight, int $targetBytes, int $startQuality = 82): void
 {
@@ -75,9 +90,7 @@ $defaultConfig = [
     "categorias_ocultas" => [],
     "semana_inicio_dia" => 1,
     "reserva_limpieza_pct" => 10,
-    "cajeros" => [
-        ["nombre" => "Admin", "pin" => "0000"]
-    ],
+    "cajeros" => [],
     // Nuevos parámetros de costos
     "salario_elaborador_pct" => 0,
     "reserva_negocio_pct" => 0,
@@ -224,22 +237,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         // Procesar Cajeros Dinámicos
-        if (isset($_POST['cajero_nombre']) && is_array($_POST['cajero_nombre'])) {
-            $rolesValidos = ['cajero', 'supervisor', 'admin'];
-            for ($i = 0; $i < count($_POST['cajero_nombre']); $i++) {
-                $nombre = trim($_POST['cajero_nombre'][$i]);
-                $pin = trim($_POST['cajero_pin'][$i]);
-                $rol = in_array($_POST['cajero_rol'][$i] ?? '', $rolesValidos) ? $_POST['cajero_rol'][$i] : 'cajero';
-                if (!empty($nombre) && !empty($pin)) {
-                    $newConfig['cajeros'][] = ["nombre" => $nombre, "pin" => $pin, "rol" => $rol];
-                }
-            }
-        }
-
-        // Validar que haya al menos un cajero
-        if (empty($newConfig['cajeros'])) {
-            $newConfig['cajeros'][] = ["nombre" => "Admin", "pin" => "0000"];
-        }
+        $newConfig['cajeros'] = pos_pin_build_config_cashiers(
+            $currentConfig['cajeros'] ?? [], $_POST['cajero_nombre'] ?? [],
+            $_POST['cajero_pin'] ?? [], $_POST['cajero_ref'] ?? [], $_POST['cajero_rol'] ?? []
+        );
 
         // ---- Logo del ticket ----
         $newConfig['ticket_logo'] = $currentConfig['ticket_logo'] ?? '';
@@ -286,7 +287,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // Guardar JSON — preservar campos del cfg que no están en el form (ej: vapid_*, sync_api_key)
         $saveConfig = array_merge($currentConfig, $newConfig);
-        if (file_put_contents($configFile, json_encode($saveConfig, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)) !== false) {
+        $saveConfig = pos_pin_protect_config($saveConfig);
+        if (filter_var($saveConfig['solo_lan'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            $saveConfig = pos_lan_aplicar_config($saveConfig, true, (string)($saveConfig['lan_url_base'] ?? 'https://pos.lan'));
+        }
+        if (file_put_contents($configFile, json_encode($saveConfig, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE), LOCK_EX) !== false) {
             $msg = "Configuración guardada exitosamente.";
             $msgType = "success";
             $currentConfig = $saveConfig; // Refrescar vista
@@ -345,7 +350,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </div>
     <?php endif; ?>
 
+    <?php include __DIR__ . '/pos_lan_config_form.php'; ?>
+
     <form method="POST" enctype="multipart/form-data">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
 
         <!-- ===== TABS DE NAVEGACIÓN ===== -->
         <ul class="nav nav-tabs mb-4" id="configTabs" role="tablist">
@@ -790,7 +798,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <div class="card-header text-info"><i class="fas fa-users"></i> Gestión de Cajeros</div>
                 <div class="card-body">
                     <div id="cajerosContainer">
-                        <?php foreach($currentConfig['cajeros'] as $cajero):
+                        <?php foreach($currentConfig['cajeros'] as $cashierRef => $cajero):
                             $rolCajero = $cajero['rol'] ?? 'cajero';
                             $rolColors = ['cajero'=>'primary','supervisor'=>'warning','admin'=>'danger'];
                             $rolIcons  = ['cajero'=>'fa-user','supervisor'=>'fa-user-shield','admin'=>'fa-user-crown'];
@@ -807,7 +815,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             <div class="col-3">
                                 <div class="input-group">
                                     <span class="input-group-text bg-white"><i class="fas fa-key"></i></span>
-                                    <input type="text" name="cajero_pin[]" class="form-control" placeholder="PIN" value="<?php echo htmlspecialchars($cajero['pin']); ?>" required pattern="\d{4,}" title="Mínimo 4 dígitos">
+                                    <input type="hidden" name="cajero_ref[]" value="<?php echo (int)$cashierRef; ?>">
+                                    <input type="password" name="cajero_pin[]" class="form-control" placeholder="Sin cambios" autocomplete="new-password" inputmode="numeric" pattern="[0-9]{4,10}" minlength="4" maxlength="10" title="Vacío conserva el PIN actual">
                                 </div>
                             </div>
                             <div class="col-3">
@@ -1077,7 +1086,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <div class="col-3">
                 <div class="input-group">
                     <span class="input-group-text bg-white"><i class="fas fa-key"></i></span>
-                    <input type="text" name="cajero_pin[]" class="form-control" placeholder="PIN" required pattern="\\d{4,}">
+                    <input type="hidden" name="cajero_ref[]" value=""><input type="password" name="cajero_pin[]" class="form-control" placeholder="PIN nuevo" autocomplete="new-password" inputmode="numeric" required pattern="[0-9]{4,10}" minlength="4" maxlength="10">
                 </div>
             </div>
             <div class="col-3">

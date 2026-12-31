@@ -46,6 +46,7 @@ require_once 'product_image_pipeline.php';
 // 1. CARGAR CONFIGURACIÓN
 // ---------------------------------------------------------
 require_once 'config_loader.php';
+require_once __DIR__ . '/proveedores_helper.php';
 // Las operaciones usan el contexto resuelto, sin escribir en la sesión.
 session_write_close();
 
@@ -516,6 +517,7 @@ function renderProductRows($rows, $localPath, string $viewMode = 'list') {
 
         <td onclick="openEditor('<?php echo $p['codigo']; ?>')" style="cursor:pointer;" class="col-nombre">
             <div class="fw-bold text-dark"><?php echo htmlspecialchars($p['nombre']); ?></div>
+            <?php if (!empty($p['proveedor'])): ?><div class="small text-muted">Proveedor: <?php echo htmlspecialchars($p['proveedor'], ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
             <div class="d-flex gap-1 mt-1">
                 <?php if($p['es_materia_prima']): ?><span class="badge bg-secondary-subtle text-secondary small" style="font-size:0.6rem">MP</span><?php endif; ?>
                 <?php if($p['es_servicio']): ?><span class="badge bg-info-subtle text-info small" style="font-size:0.6rem">SERV</span><?php endif; ?>
@@ -666,14 +668,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $stmt = $pdo->prepare("
                 INSERT INTO productos (
                     codigo, id_empresa, nombre, precio, costo, precio_mayorista, activo, version_row,
-                    categoria, stock_minimo, fecha_vencimiento, es_elaborado, es_materia_prima, es_servicio, es_cocina,
+                    categoria, proveedor, stock_minimo, fecha_vencimiento, es_elaborado, es_materia_prima, es_servicio, es_cocina,
                     unidad_medida, descripcion, impuesto, peso, color, es_web, es_reservable, es_pos, tiene_variantes, variantes_json,
                     es_suc1, es_suc2, es_suc3, es_suc4, es_suc5, es_suc6, sucursales_web, id_sucursal_origen,
                     uuid, etiqueta_web, etiqueta_color, precio_oferta, favorito
                 )
                 SELECT
                     ?, id_empresa, CONCAT(nombre, ' (Copia)'), precio, costo, precio_mayorista, activo, ?,
-                    categoria, stock_minimo, fecha_vencimiento, es_elaborado, es_materia_prima, es_servicio, es_cocina,
+                    categoria, proveedor, stock_minimo, fecha_vencimiento, es_elaborado, es_materia_prima, es_servicio, es_cocina,
                     unidad_medida, descripcion, impuesto, peso, color, es_web, es_reservable, es_pos, tiene_variantes, variantes_json,
                     es_suc1, es_suc2, es_suc3, es_suc4, es_suc5, es_suc6, sucursales_web, id_sucursal_origen,
                     NULL, etiqueta_web, etiqueta_color, precio_oferta, favorito
@@ -926,14 +928,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     $stmtClone = $pdo->prepare("
                         INSERT INTO productos (
                             codigo, id_empresa, nombre, precio, costo, precio_mayorista, activo, version_row,
-                            categoria, stock_minimo, fecha_vencimiento, es_elaborado, es_materia_prima, es_servicio, es_cocina,
+                            categoria, proveedor, stock_minimo, fecha_vencimiento, es_elaborado, es_materia_prima, es_servicio, es_cocina,
                             unidad_medida, descripcion, impuesto, peso, color, es_web, es_reservable, es_pos, tiene_variantes, variantes_json,
                             es_suc1, es_suc2, es_suc3, es_suc4, es_suc5, es_suc6, sucursales_web, id_sucursal_origen,
                             uuid, etiqueta_web, etiqueta_color, precio_oferta, favorito
                         )
                         SELECT
                             ?, id_empresa, CONCAT(nombre, ' (Copia)'), precio, costo, precio_mayorista, activo, ?,
-                            categoria, stock_minimo, fecha_vencimiento, es_elaborado, es_materia_prima, es_servicio, es_cocina,
+                            categoria, proveedor, stock_minimo, fecha_vencimiento, es_elaborado, es_materia_prima, es_servicio, es_cocina,
                             unidad_medida, descripcion, impuesto, peso, color, es_web, es_reservable, es_pos, tiene_variantes, variantes_json,
                             es_suc1, es_suc2, es_suc3, es_suc4, es_suc5, es_suc6, sucursales_web, id_sucursal_origen,
                             NULL, etiqueta_web, etiqueta_color, precio_oferta, favorito
@@ -1241,6 +1243,7 @@ if (isset($_GET['action'])) {
         try {
             $filterCode = trim((string)($_GET['code'] ?? ''));
             $filterName = trim((string)($_GET['name'] ?? ''));
+            $filterProveedor = (string)($_GET['proveedor'] ?? '');
             $filterStatus = $_GET['status'] ?? 'active';
             $filterStockRange = trim((string)($_GET['stock_range'] ?? ''));
             $onlyProd = isset($_GET['only_prod']);
@@ -1254,6 +1257,8 @@ if (isset($_GET['action'])) {
             if ($onlyProd) $whereClauses[] = "p.es_materia_prima = 0 AND p.es_servicio = 0";
             if ($filterCode !== '') { $whereClauses[] = "p.codigo LIKE :c"; $params[':c'] = "%$filterCode%"; }
             if ($filterName !== '') { $whereClauses[] = "p.nombre LIKE :n"; $params[':n'] = "%$filterName%"; }
+            if ($filterProveedor === 'sin') $whereClauses[] = "TRIM(COALESCE(p.proveedor, '')) = ''";
+            elseif (str_starts_with($filterProveedor, 'p:')) { $whereClauses[] = "p.proveedor = :proveedor"; $params[':proveedor'] = substr($filterProveedor, 2); }
 
             $whereSQL = implode(" AND ", $whereClauses);
             $havingClause = '';
@@ -1349,6 +1354,7 @@ $ajaxViewMode = ($_GET['view'] ?? 'list') === 'cards' ? 'cards' : 'list';
 // Filtros
 $filterCode  = $_GET['code'] ?? '';
 $filterName  = $_GET['name'] ?? '';
+$filterProveedor = (string)($_GET['proveedor'] ?? '');
 $filterStatus = $_GET['status'] ?? 'active';
 $filterStockRange = $_GET['stock_range'] ?? '';
 $onlyLatest  = isset($_GET['latest']);
@@ -1381,6 +1387,8 @@ elseif ($filterStatus === 'inactive') $whereClauses[] = "p.activo = 0";
 if ($onlyProd) $whereClauses[] = "p.es_materia_prima = 0 AND p.es_servicio = 0";
 if ($filterCode) { $whereClauses[] = "(p.codigo LIKE :c OR p.codigo_barra_1 LIKE :c OR p.codigo_barra_2 LIKE :c)"; $params[':c'] = "%$filterCode%"; }
 if ($filterName) { $whereClauses[] = "p.nombre LIKE :n"; $params[':n'] = "%$filterName%"; }
+if ($filterProveedor === 'sin') $whereClauses[] = "TRIM(COALESCE(p.proveedor, '')) = ''";
+elseif (str_starts_with($filterProveedor, 'p:')) { $whereClauses[] = "p.proveedor = :proveedor"; $params[':proveedor'] = substr($filterProveedor, 2); }
 if ($onlyWithStock) { $whereClauses[] = "COALESCE(stock_scope.stock_total, 0) > 0"; }
 
 // Soporte para sincronización incremental
@@ -1993,6 +2001,7 @@ if ($isAjax) {
     </div>
 
     <?php
+    $proveedoresFiltro = proveedores_listar($pdo, $EMP_ID);
     $filterCodeEsc = htmlspecialchars((string)$filterCode, ENT_QUOTES, 'UTF-8');
     $filterNameEsc = htmlspecialchars((string)$filterName, ENT_QUOTES, 'UTF-8');
     $totalProductsInt = (int)$totalProducts;
@@ -2104,6 +2113,10 @@ echo $integrityAlertHtml;
                         <option value="inactive">Inactivos</option>
                         <option value="all">Todos</option>
                     </select>
+                </div>
+                <div class="col-md-2 col-6">
+                    <label for="f_proveedor" class="form-label small fw-bold text-muted">Proveedor</label>
+                    <select class="form-select" id="f_proveedor" onchange="loadData(1)"><option value="">Todos</option><option value="sin" <?= $filterProveedor === 'sin' ? 'selected' : '' ?>>Sin proveedor</option><?php foreach ($proveedoresFiltro as $prov): $valorProv = 'p:' . $prov['nombre']; ?><option value="<?= htmlspecialchars($valorProv, ENT_QUOTES, 'UTF-8') ?>" <?= $filterProveedor === $valorProv ? 'selected' : '' ?>><?= htmlspecialchars($prov['nombre'], ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select>
                 </div>
                 <div class="col-md-2 col-6">
                     <label for="f_stock" class="form-label small fw-bold text-muted">Rango stock</label>
@@ -2241,6 +2254,7 @@ function syncPrefsToInputs() {
     if (prefs.f_code !== undefined && document.getElementById('f_code')) document.getElementById('f_code').value = prefs.f_code;
     if (prefs.f_status !== undefined && document.getElementById('f_status')) document.getElementById('f_status').value = prefs.f_status;
     if (prefs.f_stock !== undefined && document.getElementById('f_stock')) document.getElementById('f_stock').value = prefs.f_stock;
+    if (prefs.f_proveedor !== undefined && document.getElementById('f_proveedor')) document.getElementById('f_proveedor').value = prefs.f_proveedor;
     if (prefs.f_limit !== undefined && document.getElementById('f_limit')) document.getElementById('f_limit').value = prefs.f_limit;
     if (prefs.view_mode !== undefined) setViewMode(prefs.view_mode);
     if (prefs.with_stock !== undefined) setWithStockMode(!!prefs.with_stock);
@@ -2252,6 +2266,7 @@ function persistFilters() {
         f_code: document.getElementById('f_code') ? document.getElementById('f_code').value : '',
         f_status: document.getElementById('f_status') ? document.getElementById('f_status').value : 'active',
         f_stock: document.getElementById('f_stock') ? document.getElementById('f_stock').value : '',
+        f_proveedor: document.getElementById('f_proveedor') ? document.getElementById('f_proveedor').value : '',
         f_limit: document.getElementById('f_limit') ? document.getElementById('f_limit').value : '10',
         view_mode: getViewMode(),
         with_stock: getWithStockMode(),
@@ -2269,6 +2284,7 @@ function resetAllFilters() {
     const fCode = document.getElementById('f_code');
     const fStatus = document.getElementById('f_status');
     const fStock = document.getElementById('f_stock');
+    const fProveedor = document.getElementById('f_proveedor');
     const fLimit = document.getElementById('f_limit');
     const bulkSelect = document.getElementById('bulkActionSelect');
     const drawer = document.getElementById('filterDrawer');
@@ -2276,6 +2292,7 @@ function resetAllFilters() {
     if (fCode) fCode.value = '';
     if (fStatus) fStatus.value = 'active';
     if (fStock) fStock.value = '';
+    if (fProveedor) fProveedor.value = '';
     if (fLimit) fLimit.value = '10';
     if (bulkSelect) bulkSelect.value = '';
     setViewMode(PT_DEFAULT_VIEW_MODE);
@@ -2347,7 +2364,7 @@ function setTextSafe(id, value) {
 (function() {
     syncPrefsToInputs();
     const prefs = getUserPrefs();
-    const hasFilters = !!(prefs.f_name || prefs.f_code || prefs.f_stock || (prefs.f_status && prefs.f_status !== 'active'));
+    const hasFilters = !!(prefs.f_name || prefs.f_code || prefs.f_stock || prefs.f_proveedor || (prefs.f_status && prefs.f_status !== 'active'));
     if (hasFilters) {
         const drawer = document.getElementById('filterDrawer');
         if (drawer) drawer.classList.add('open');
@@ -2729,12 +2746,13 @@ async function loadData(page) {
     const name = document.getElementById('f_name').value;
     const status = document.getElementById('f_status').value;
     const stockRange = document.getElementById('f_stock').value;
+    const proveedor = document.getElementById('f_proveedor').value;
     const view = getViewMode();
     const withStock = getWithStockMode() ? '1' : '0';
     const alm = getWarehouseScope();
     persistFilters();
 
-    const url = `products_table.php?ajax_load=1&page=${page}&limit=${limit}&code=${encodeURIComponent(code)}&name=${encodeURIComponent(name)}&status=${status}&stock_range=${encodeURIComponent(stockRange)}&sort=${currentSort}&dir=${currentDir}&view=${view}&with_stock=${withStock}&alm=${alm}`;
+    const url = `products_table.php?ajax_load=1&page=${page}&limit=${limit}&code=${encodeURIComponent(code)}&name=${encodeURIComponent(name)}&status=${status}&stock_range=${encodeURIComponent(stockRange)}&proveedor=${encodeURIComponent(proveedor)}&sort=${currentSort}&dir=${currentDir}&view=${view}&with_stock=${withStock}&alm=${alm}`;
     
     const tableBody = document.getElementById('tableBody');
     const cardsView = document.getElementById('cardsView');
@@ -2790,7 +2808,8 @@ function exportCsv() {
     const name = document.getElementById('f_name').value;
     const status = document.getElementById('f_status').value;
     const stockRange = document.getElementById('f_stock').value;
-    const url = `products_table.php?action=export_csv&code=${encodeURIComponent(code)}&name=${encodeURIComponent(name)}&status=${status}&stock_range=${encodeURIComponent(stockRange)}&sort=${currentSort}&dir=${currentDir}&limit=${limit}&alm=${getWarehouseScope()}&with_stock=${getWithStockMode() ? '1' : '0'}`;
+    const proveedor = document.getElementById('f_proveedor').value;
+    const url = `products_table.php?action=export_csv&code=${encodeURIComponent(code)}&name=${encodeURIComponent(name)}&status=${status}&stock_range=${encodeURIComponent(stockRange)}&proveedor=${encodeURIComponent(proveedor)}&sort=${currentSort}&dir=${currentDir}&limit=${limit}&alm=${getWarehouseScope()}&with_stock=${getWithStockMode() ? '1' : '0'}`;
     window.location.href = url;
 }
 
@@ -3705,7 +3724,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const initialFilters = <?= json_encode([
         'f_name' => (string)$filterName, 'f_code' => (string)$filterCode,
         'f_status' => (string)$filterStatus, 'f_stock' => (string)$filterStockRange,
-        'f_limit' => (string)$limit
+        'f_proveedor' => (string)$filterProveedor, 'f_limit' => (string)$limit
     ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
     const sameFilters = Object.entries(initialFilters).every(([id, value]) =>
         document.getElementById(id)?.value === value);

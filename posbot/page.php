@@ -462,13 +462,20 @@ $posBotPublicOrigin = config_loader_public_origin($config);
                 <div class="d-flex justify-content-between align-items-center mb-3">
                     <div>
                         <div class="section-title">Grupo</div>
-                        <h2 class="h5 fw-bold mb-0">Grupo destino diario</h2>
+                        <h2 class="h5 fw-bold mb-0">Grupo de destino</h2>
                     </div>
-                    <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadPromoChats()"><i class="fas fa-sync"></i></button>
+                    <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadMyGroupChats()"><i class="fas fa-sync"></i></button>
                 </div>
-                <div class="small text-muted mb-2">Selecciona un solo grupo. Se enviarán todos los productos con existencias y, al final, un texto con los reservables y la promoción web.</div>
+                <div class="small text-muted mb-2">Selecciona un grupo para enviar la lista manual o programar la publicación diaria.</div>
                 <div id="myGroupWrap" tabindex="-1" style="max-height:360px;overflow:auto;border:1px solid var(--pw-line);border-radius:12px;padding:8px">
                     <div class="text-muted small">Sin grupos detectados aún.</div>
+                </div>
+                <div class="mt-4 border-top pt-3">
+                    <div class="section-title">Envío manual</div>
+                    <h2 class="h5 fw-bold">Lista de precios por categoría</h2>
+                    <p class="small text-muted">Un mensaje de texto por categoría con el nombre y el precio de cada producto con existencias. Sin fotos ni promociones.</p>
+                    <button id="myGroupPricesButton" type="button" class="btn btn-success" onclick="previewMyGroupPrices()"><i class="fab fa-whatsapp me-1"></i> Revisar y enviar lista</button>
+                    <div id="myGroupPricesFeedback" class="mt-2" role="status" aria-live="polite"></div>
                 </div>
             </div>
         </div>
@@ -495,12 +502,14 @@ $posBotPublicOrigin = config_loader_public_origin($config);
                     <div class="fw-semibold mb-1">Contenido generado automáticamente</div>
                     <div class="small text-muted">
                         1. Todos los productos con existencias disponibles.<br>
-                        2. Texto final con todos los productos reservables.<br>
+                        2. Productos reservables según la opción seleccionada.<br>
                         3. Cierre con promoción a <b><?= htmlspecialchars(parse_url($posBotPublicOrigin, PHP_URL_HOST) ?: $posBotPublicOrigin, ENT_QUOTES, 'UTF-8') ?></b>.
                     </div>
                 </div>
                 <div class="mt-3">
-                    <button class="btn btn-success" type="button" onclick="createMyGroupCampaign()"><i class="fas fa-calendar-check"></i> Programar publicación diaria</button>
+                    <label class="form-check mb-3"><input id="myGroupIncludeReservables" class="form-check-input" type="checkbox" checked onchange="loadMyGroupPreview()"><span class="form-check-label">Publicar productos reservables</span></label>
+                    <button id="myGroupScheduleButton" class="btn btn-success" type="button" onclick="createMyGroupCampaign()"><i class="fas fa-calendar-check"></i> Programar publicación diaria</button>
+                    <div id="myGroupScheduleFeedback" class="mt-2" role="status" aria-live="polite"></div>
                 </div>
                 <div id="myGroupPreview" class="mt-3 border rounded p-3 small text-muted" style="min-height:180px;max-height:320px;overflow:auto">
                     Vista previa pendiente.
@@ -577,6 +586,25 @@ $posBotPublicOrigin = config_loader_public_origin($config);
       </div>
     </div>
   </div>
+</div>
+
+<div class="modal fade" id="myGroupPricesModal" tabindex="-1" aria-labelledby="myGroupPricesTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div>
+                    <h2 class="modal-title h5" id="myGroupPricesTitle">Lista de precios</h2>
+                    <div id="myGroupPricesSummary" class="small text-muted"></div>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+            <div class="modal-body" id="myGroupPricesPreview"></div>
+            <div class="modal-footer">
+                <button class="btn btn-outline-secondary" type="button" data-bs-dismiss="modal">Cancelar</button>
+                <button class="btn btn-success" type="button" id="myGroupPricesSend"><i class="fas fa-paper-plane me-1"></i> Enviar ahora</button>
+            </div>
+        </div>
+    </div>
 </div>
 
 <div class="modal fade" id="campaignLogsModal" tabindex="-1" aria-hidden="true">

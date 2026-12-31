@@ -269,32 +269,13 @@ function purchase_load_context(PDO $pdo, array $config): array
         'id_almacen' => (int)($config['id_almacen'] ?? 1),
     ];
 
-    try {
-        $userId = (int)($_SESSION['user_id'] ?? 0);
-        if ($userId > 0) {
-            $stmt = $pdo->prepare(
-                'SELECT id_empresa, id_sucursal, id_almacen FROM pos_user_contexts WHERE user_id = ? AND COALESCE(activo, 1) = 1 LIMIT 1'
-            );
-            $stmt->execute([$userId]);
-            $row = $stmt->fetch(PDO::FETCH_ASSOC);
-            if ($row) {
-                $context = [
-                    'id_empresa' => (int)$row['id_empresa'],
-                    'id_sucursal' => (int)$row['id_sucursal'],
-                    'id_almacen' => (int)$row['id_almacen'],
-                ];
-            }
-        }
-    } catch (Throwable $ignored) {
-    }
-
     return $context;
 }
 
 function purchase_load_warehouses(PDO $pdo, int $empresaId, int $sucursalId): array
 {
     try {
-        $stmt = $pdo->prepare('SELECT id, nombre FROM almacenes WHERE id_empresa = ? AND id_sucursal = ? ORDER BY nombre ASC');
+        $stmt = $pdo->prepare('SELECT a.id, a.nombre FROM almacenes a INNER JOIN sucursales s ON s.id = a.id_sucursal WHERE s.id_empresa = ? AND a.id_sucursal = ? AND COALESCE(a.activo, 1) = 1 ORDER BY a.nombre ASC, a.id ASC');
         $stmt->execute([$empresaId, $sucursalId]);
         return $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
     } catch (Throwable $ignored) {
@@ -997,16 +978,23 @@ $ALM_ID = (int)$context['id_almacen'];
 $actor = purchase_actor_label();
 $permissions = purchase_permissions();
 $almacenes = purchase_load_warehouses($pdo, $EMP_ID, $SUC_ID);
+$warehouseIds = array_map(static fn(array $row): int => (int)$row['id'], $almacenes);
 if ($almacenes) {
-    $warehouseIds = array_map(static fn(array $row): int => (int)$row['id'], $almacenes);
     if (!in_array($ALM_ID, $warehouseIds, true)) {
-        $ALM_ID = (int)$almacenes[0]['id'];
+        $ALM_ID = count($almacenes) === 1 ? (int)$almacenes[0]['id'] : 0;
         $context['id_almacen'] = $ALM_ID;
     }
+} else {
+    $ALM_ID = $context['id_almacen'] = 0;
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && $_GET['action'] === 'get_next_sku')) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && in_array($_GET['action'], ['get_next_sku', 'get_products'], true))) {
     try {
+        if (($_GET['action'] ?? '') === 'get_products') {
+            $requestedWarehouse = (int)($_GET['almacen'] ?? 0);
+            if (!in_array($requestedWarehouse, $warehouseIds, true)) throw new RuntimeException('Seleccione un almacén activo de la sucursal actual.');
+            purchase_json_response(['status' => 'success', 'products' => purchase_load_products($pdo, $EMP_ID, $requestedWarehouse, $SUC_ID)]);
+        }
         if (isset($_GET['action']) && $_GET['action'] === 'get_next_sku') {
             purchase_json_response(['status' => 'success'] + purchase_next_sku($pdo, $EMP_ID, $SUC_ID));
         }
@@ -1021,9 +1009,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && $_GET['a
         }
 
         $requestAlmacen = (int)($input['almacen'] ?? 0);
-        if ($requestAlmacen > 0) {
-            $context['id_almacen'] = $requestAlmacen;
-        }
+        if (!in_array($requestAlmacen, $warehouseIds, true)) throw new RuntimeException('Seleccione un almacén activo de la sucursal actual.');
+        $context['id_almacen'] = $requestAlmacen;
 
         $action = (string)($input['action'] ?? 'save');
         $result = match ($action) {
@@ -1181,6 +1168,7 @@ $today = date('Y-m-d');
                     <div class="col-md-6 col-xl-12">
                         <label class="form-label small fw-bold">Almacen destino</label>
                         <select class="form-select" v-model.number="almacenActual" @change="changeAlmacen(almacenActual)">
+                            <option :value="0" disabled>Seleccione un almacén</option>
                             <option v-for="alm in almacenes" :value="parseInt(alm.id)">{{ alm.nombre }}</option>
                         </select>
                     </div>
@@ -1595,7 +1583,7 @@ const app = new Vue({
     mounted() {
         const rememberedWarehouse = parseInt(localStorage.getItem('pos_purchases_v3_last_warehouse') || defaultWarehouse);
         if (this.almacenes.some(alm => parseInt(alm.id) === rememberedWarehouse)) {
-            this.almacenActual = rememberedWarehouse;
+            if (rememberedWarehouse !== this.almacenActual) this.changeAlmacen(rememberedWarehouse);
         }
         this.restoreDraftIfAny();
         this.updateDuplicateInvoiceWarning();
@@ -1927,8 +1915,23 @@ const app = new Vue({
                 this.raise(error.message || 'Error revirtiendo item');
             }
         },
-        changeAlmacen(almId) {
+        async changeAlmacen(almId) {
             this.almacenActual = parseInt(almId, 10);
+            const selected = this.almacenActual;
+            try {
+                const response = await fetch('pos_purchases.php?action=get_products&almacen=' + encodeURIComponent(selected));
+                const result = await response.json();
+                if (result.status !== 'success') throw new Error(result.msg || 'No se pudieron cargar las existencias.');
+                if (this.almacenActual !== selected) return;
+                this.products = result.products;
+                const product = this.products.find(p => p.codigo === this.form.sku);
+                this.form.stock_actual = product ? Number(product.stock_actual || 0) : 0;
+                this.filterProducts();
+            } catch (error) {
+                this.products = [];
+                this.form.stock_actual = 0;
+                this.raise(error.message || 'No se pudieron cargar las existencias.');
+            }
             localStorage.setItem('pos_purchases_v3_last_warehouse', String(this.almacenActual));
             const draftKey = 'pos_purchases_v3_draft_' + this.almacenActual;
             this.draftMeta.updatedAt = localStorage.getItem(draftKey + '_updated') || '';

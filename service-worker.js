@@ -1,10 +1,10 @@
 // ==========================================
 // 🔧 SERVICE WORKER - ONLINE FIRST
-// Versión 9.9 - Online first + POS offline completo
+// Versión POS 3.15 - Continuidad offline, catálogo y recuperación de caja
 // ==========================================
 
-const SW_VERSION = 'v9.12-security';
-const CACHE_NAME = 'palweb-pos-v104';
+const SW_VERSION = 'v3.15-offline';
+const CACHE_NAME = 'palweb-pos-v129';
 const APP_BASE_URL = new URL('./', self.location.href);
 const appUrl = (rel) => new URL(rel, APP_BASE_URL).toString();
 
@@ -26,17 +26,43 @@ const OFFLINE_ASSETS = [
     './',
     './pos/',
     './pos.php',
-    './simple_weather.php',
     './pos1.js',
     './pos-offline-system.js',
     './manifest-pos.php',
+    './00LOGO%20OFICIAL.jpg',
     './icon-pos-192.png',
     './icon-pos-512.png',
     './assets/css/bootstrap.min.css',
     './assets/css/all.min.css',
+    './assets/css/lan-mode.css',
+    './assets/css/pos-appearance.css',
+    './themes.css',
     './assets/js/bootstrap.bundle.min.js',
     './assets/js/pos-sale-editor.js',
+    './assets/js/pos-refund-auth.js',
+    './assets/js/pos-appearance.js',
+    './assets/js/pos-lan-caja.js?v=2',
+    './assets/js/qrcode.min.js',
+    './assets/js/pos-customer-qr.js',
+    './assets/js/chart.umd.js',
+    './assets/js/chartjs-plugin-datalabels.min.js',
+    './assets/fonts/pos-fonts.css',
+    './assets/fonts/l7gdbjpo0cum0ckerWCtkQ.ttf',
+    './assets/fonts/yMJMMIlzdpvBhQQL_SC3X9yhF25-T1nyGy6xpg.ttf',
+    './assets/fonts/yMJMMIlzdpvBhQQL_SC3X9yhF25-T1nyKS6xpg.ttf',
+    './assets/fonts/yMJMMIlzdpvBhQQL_SC3X9yhF25-T1ny_Cmxpg.ttf',
+    './assets/fonts/KFOMCnqEu92Fr1ME7kSn66aGLdTylUAMQXC89YmC2DPNWubEbWmT.ttf',
+    './assets/fonts/KFOMCnqEu92Fr1ME7kSn66aGLdTylUAMQXC89YmC2DPNWuYjammT.ttf',
+    './assets/fonts/KFOMCnqEu92Fr1ME7kSn66aGLdTylUAMQXC89YmC2DPNWuZtammT.ttf',
+    './assets/audio/chime_bell.mp3',
+    './assets/audio/chime_cuckoo.mp3',
+    './assets/audio/chime_church.mp3',
+    './assets/audio/chime_halfhour.mp3',
     './assets/img/no-image-50.png',
+    './assets/img/inventario-mantenimiento.svg',
+    // Miniaturas oficiales para el contador de billetes del cierre de turno.
+    ...[10000, 5000, 2000, 1000, 500, 200, 100, 50, 20, 10, 5, 3, 1]
+        .map(valor => './assets/img/billetes-cup/' + valor + '.webp'),
     './assets/webfonts/fa-solid-900.woff2',
     './assets/webfonts/fa-regular-400.woff2',
     './assets/webfonts/fa-brands-400.woff2',
@@ -128,6 +154,8 @@ self.addEventListener('fetch', (event) => {
         appUrl('dashboard.php').replace(swUrl.origin, ''),
         appUrl('dashboard_rt_api.php').replace(swUrl.origin, ''),
         appUrl('pos_config2.php').replace(swUrl.origin, ''),
+        appUrl('pos_ai.php').replace(swUrl.origin, ''),
+        appUrl('pos_ai_api.php').replace(swUrl.origin, ''),
         appUrl('logout.php').replace(swUrl.origin, '')
     ]);
 
@@ -163,8 +191,10 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // El flujo de historial/WhatsApp vive aquí. Nunca servir una versión vieja.
-    if (swUrl.pathname.endsWith('/pos1.js')) {
+    // Cargar juntos la lógica y las preferencias actuales, también en servidores LAN.
+    if (swUrl.pathname.endsWith('/pos1.js') ||
+        swUrl.pathname.endsWith('/assets/js/pos-appearance.js') ||
+        swUrl.pathname.endsWith('/assets/css/pos-appearance.css')) {
         event.respondWith(
             fetch(event.request, { credentials: 'same-origin', cache: 'no-store' })
                 .then(async (response) => {
@@ -174,7 +204,7 @@ self.addEventListener('fetch', (event) => {
                     }
                     return response;
                 })
-                .catch(() => caches.match(event.request))
+                .catch(async () => await caches.match(event.request) || await caches.match(event.request, { ignoreSearch: true }))
         );
         return;
     }
@@ -258,6 +288,8 @@ async function onlineFirst(request) {
                 request.url.endsWith('.webp') ||
                 request.url.endsWith('.svg') ||
                 request.url.endsWith('.woff2') ||
+                request.url.endsWith('.ttf') ||
+                request.url.endsWith('.mp3') ||
                 request.url.includes('bootstrap') ||
                 request.url.includes('fontawesome');
             
@@ -325,7 +357,7 @@ self.addEventListener('message', (event) => {
     }
     
     if (event.data && event.data.type === 'GET_VERSION') {
-        event.ports[0].postMessage({ version: 'v99-online-first-pos-offline' });
+        event.ports[0].postMessage({ version: SW_VERSION });
     }
 });
 

@@ -21,7 +21,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && empty($_SERVER['QUERY_STRING']) && p
   <link rel="apple-touch-icon" href="icon-192.png">
   <title>Clock LCD</title>
   <style>
-    @import url("https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&family=Orbitron:wght@500;700&family=Audiowide&display=swap");
+    @import url("assets/fonts/pos-fonts.css");
 
     @font-face {
       font-family: "DSEGDisplay";
@@ -563,6 +563,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && empty($_SERVER['QUERY_STRING']) && p
       font-size: 0.92rem;
     }
 
+    #fullscreenBtn {
+      position: fixed;
+      bottom: 12px;
+      right: 12px;
+      z-index: 30;
+      border: 1px solid #2f7b2f;
+      background: #0f2a0f;
+      color: #9bf3b8;
+      border-radius: 9px;
+      padding: 8px 12px;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 0.92rem;
+    }
+
+    #lanLed {
+      position: fixed; bottom: 12px; left: 12px; z-index: 201;
+      width: 14px; height: 14px; border-radius: 50%;
+      background: #fff; box-shadow: 0 0 8px currentColor;
+      color: #fff; border: 1px solid #777;
+    }
+    #lanLed[data-state="ok"] { background: #00e676; color: #00e676; }
+    #lanLed[data-state="error"] { background: #ff3030; color: #ff3030; }
+    #lanLed[data-state="checking"] { background: #ffc400; color: #ffc400; }
+    .lan-alert {
+      display: none; position: fixed; inset: 0; z-index: 200;
+      align-items: center; justify-content: center; flex-direction: column;
+      gap: 16px; text-align: center; color: #000; font: bold 1.5rem sans-serif;
+      background: white; animation: lan-warning 1s steps(1) infinite;
+    }
+    .lan-alert.active { display: flex; }
+    .lan-alert.critical { animation: lan-critical 0.7s steps(1) infinite; }
+    .lan-alert button { padding: 12px 20px; font-size: 1.1rem; cursor: pointer; }
+    @keyframes lan-warning { 50% { background: #ffdf40; } }
+    @keyframes lan-critical { 50% { background: #e00000; color: white; } }
+    body.lan-alerting { filter: none !important; }
+    .row input[type="text"] { width: 180px; max-width: 52vw; font: inherit; background: #0f2a0f; color: #d5ffd5; border: 1px solid #2f7b2f; border-radius: 8px; padding: 6px 8px; }
+
     #panel {
       position: fixed;
       top: 0;
@@ -707,7 +745,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && empty($_SERVER['QUERY_STRING']) && p
       .timer-display { font-size: clamp(2rem, 12vw, 3rem); }
       .section { padding: 8px; margin: 8px 0; }
       .section h3 { font-size: 0.8rem; }
-      .alarm-history { font-size: 0.68rem; max-width: 160px; bottom: 8px; left: 8px; }
+      .alarm-history { font-size: 0.68rem; max-width: 160px; bottom: 8px; left: 36px; }
       #secondsLine { font-size: calc(var(--meta-size) * 0.55); }
       #moonPhaseLine, #salesLine, #clientsLine { font-size: calc(var(--meta-size) * 0.5); }
     }
@@ -1005,7 +1043,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && empty($_SERVER['QUERY_STRING']) && p
     .alarm-history {
       position: fixed;
       bottom: 12px;
-      left: 12px;
+      left: 36px;
       font-size: 0.74rem;
       color: #7ab87a;
       opacity: 0.8;
@@ -1079,6 +1117,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && empty($_SERVER['QUERY_STRING']) && p
 
   <button id="toolsBtn" type="button">Herramientas</button>
   <button id="customizeBtn" type="button">Personalizacion</button>
+  <button id="fullscreenBtn" type="button" aria-label="Activar pantalla completa" title="Activar pantalla completa">⛶</button>
+
+  <span id="lanLed" data-state="disabled" role="img" aria-label="Vigilancia de red desactivada" title="Vigilancia de red desactivada"></span>
+  <div id="lanAlert" class="lan-alert" role="alert" aria-live="assertive">
+    <span id="lanAlertText"></span>
+    <button id="lanSnooze" type="button">Posponer 5 minutos</button>
+  </div>
 
   <aside id="panel" aria-label="Panel de personalizacion">
     <h2 class="title">Personalizacion</h2>
@@ -1140,6 +1185,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && empty($_SERVER['QUERY_STRING']) && p
       </div>
       <div class="row"><label for="glowColor">Color glow</label><input id="glowColor" type="color" value="#00e676"></div>
       <div class="row"><label for="glowStrength">Grosor glow</label><input id="glowStrength" type="range" min="0" max="40" step="1" value="12"></div>
+      <div class="row"><label for="timezoneOffset">Huso horario</label>
+        <select id="timezoneOffset">
+          <?php for ($offset = -720; $offset <= 840; $offset += 15): ?>
+            <option value="<?= $offset ?>">UTC<?= $offset < 0 ? '-' : '+' ?><?= sprintf('%02d:%02d', intdiv(abs($offset), 60), abs($offset) % 60) ?></option>
+          <?php endfor; ?>
+        </select>
+      </div>
       <div class="switch-row"><label for="ampmToggle">Formato AM/PM</label>
         <label class="switch"><input id="ampmToggle" type="checkbox" checked><span class="switch-slider"></span></label>
       </div>
@@ -1153,6 +1205,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && empty($_SERVER['QUERY_STRING']) && p
       <div class="row"><label for="timeSize">Tamano hora</label><input id="timeSize" type="range" min="3" max="18" step="0.1" value="13"></div>
       <div class="row"><label for="metaSize">Tamano fecha/clima</label><input id="metaSize" type="range" min="0.8" max="3.2" step="0.05" value="1.7"></div>
       <div class="row"><label for="spacing">Espaciado letras</label><input id="spacing" type="range" min="0.02" max="0.30" step="0.01" value="0.14"></div>
+    </div>
+
+    <div class="section">
+      <h3>Vigilancia de red local</h3>
+      <div class="switch-row"><label for="lanEnabled">Vigilar conexión web</label>
+        <label class="switch"><input id="lanEnabled" type="checkbox"><span class="switch-slider"></span></label>
+      </div>
+      <div class="row"><label for="lanUrl">Dirección web o IP</label><input id="lanUrl" type="text" value="http://192.168.1.1/" spellcheck="false"></div>
+      <div class="hint">Comprueba cada 15 segundos. Una respuesta HTTP indica conexión, incluso si la página requiere acceso. El navegador puede bloquear HTTP desde HTTPS o el acceso a la red local. Active el sonido tocando la pantalla.</div>
+      <div class="hint" id="lanStatus" role="status"></div>
     </div>
 
     <div class="section">
@@ -1343,6 +1405,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && empty($_SERVER['QUERY_STRING']) && p
       timeSize: "13",
       metaSize: "1.7",
       spacing: "0.14",
+      lanEnabled: false,
+      lanUrl: "http://192.168.1.1/",
+      timezoneOffset: "-240",
       ampm: true,
       sound: true,
       nightMode: true,
@@ -1359,6 +1424,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && empty($_SERVER['QUERY_STRING']) && p
 
     const $ = (s) => document.querySelector(s);
     const $$ = (s) => document.querySelectorAll(s);
+    // Desplazar el instante y leerlo en UTC evita depender del huso del dispositivo.
+    function clockNow() {
+      const offset = Number($("#timezoneOffset").value || DEFAULTS.timezoneOffset);
+      return new Date(Date.now() + offset * 60000);
+    }
     const panel = $("#panel");
     const customizeBtn = $("#customizeBtn");
     const alarmLine = $("#alarmLine");
@@ -1475,10 +1545,10 @@ let events = [];
       };
       this.updateSlideContent = function(idx) {
         if (idx === 0) {
-          var now = new Date();
-          var h = String(now.getHours()).padStart(2, "0");
-          var m = String(now.getMinutes()).padStart(2, "0");
-          var s = String(now.getSeconds()).padStart(2, "0");
+          var now = clockNow();
+          var h = String(now.getUTCHours()).padStart(2, "0");
+          var m = String(now.getUTCMinutes()).padStart(2, "0");
+          var s = String(now.getUTCSeconds()).padStart(2, "0");
           $("#slideClockTime").textContent = h + ":" + m + ":" + s;
           $("#slideClockDate").textContent = formatDateEs(now);
         } else if (idx === 1) {
@@ -1563,6 +1633,81 @@ let events = [];
         setTimeout(() => Synth.playTone(1568, "sine", 0.5, 0.2), 600);
       }
     };
+
+    const LanMonitor = (() => {
+      let failures = 0, snoozeUntil = 0, generation = 0, timer = null, soundTimer = null;
+      let activeRequest = null;
+      const alert = $("#lanAlert"), status = $("#lanStatus"), led = $("#lanLed");
+      function setLed(state, label) {
+        led.dataset.state = state;
+        led.setAttribute("aria-label", label);
+        led.title = label;
+      }
+      function stopSound() { if (soundTimer) clearInterval(soundTimer); soundTimer = null; }
+      function clearAlert() {
+        stopSound(); alert.classList.remove("active", "critical");
+        document.body.classList.remove("lan-alerting");
+      }
+      function render() {
+        const snoozed = Date.now() < snoozeUntil;
+        if (failures < 2 || snoozed) { clearAlert(); return; }
+        const critical = failures >= 4;
+        alert.classList.add("active");
+        alert.classList.toggle("critical", critical);
+        document.body.classList.add("lan-alerting");
+        $("#lanAlertText").textContent = critical ? "¡Alarma! La red no responde" : "La red no responde (2 fallos)";
+        if (critical && !soundTimer) { Synth.alarmPulse(); soundTimer = setInterval(Synth.alarmPulse, 1200); }
+        if (!critical) stopSound();
+      }
+      function restart() {
+        generation++; clearTimeout(timer); if (activeRequest) activeRequest.abort();
+        activeRequest = null; failures = 0; snoozeUntil = 0; clearAlert();
+        if (!$("#lanEnabled").checked) { status.textContent = "Vigilancia desactivada."; setLed("disabled", "Vigilancia de red desactivada"); return; }
+        setLed("checking", "Comprobando conexión de red");
+        let url;
+        try {
+          let value = $("#lanUrl").value.trim();
+          if (!/^https?:\/\//i.test(value)) value = "http://" + value;
+          url = new URL(value);
+          if (!/^https?:$/.test(url.protocol) || url.username || url.password) throw new Error();
+        } catch (_) { status.textContent = "Introduzca una IP o dirección HTTP/HTTPS válida."; setLed("error", "Dirección de red inválida"); return; }
+        if (location.protocol === "https:" && url.protocol === "http:") {
+          status.textContent = "El navegador bloquea HTTP desde HTTPS. Abra el reloj por HTTP en la LAN o use un destino HTTPS compatible.";
+          setLed("error", "Comprobación bloqueada por el navegador");
+          return;
+        }
+        const current = generation;
+        async function check() {
+          if (current !== generation) return;
+          const controller = new AbortController(); activeRequest = controller;
+          const timeout = setTimeout(() => controller.abort(), 5000);
+          try {
+            await fetch(url.href, { mode: "no-cors", cache: "no-store", credentials: "omit", signal: controller.signal });
+            if (current !== generation) return;
+            failures = 0; snoozeUntil = 0; clearAlert();
+            status.textContent = "Conexión web disponible: " + url.host;
+            setLed("ok", status.textContent);
+          } catch (_) {
+            if (current !== generation) return;
+            failures++;
+            status.textContent = "Sin respuesta o acceso bloqueado por el navegador: " + failures + " fallos consecutivos.";
+            setLed("error", status.textContent);
+            render();
+          } finally {
+            clearTimeout(timeout);
+            if (current === generation) { activeRequest = null; timer = setTimeout(check, 15000); }
+          }
+        }
+        status.textContent = "Comprobando " + url.host + "…";
+        check();
+      }
+      $("#lanSnooze").addEventListener("click", () => {
+        snoozeUntil = Date.now() + 5 * 60 * 1000; clearAlert();
+        status.textContent = "Alarma pospuesta 5 minutos; la vigilancia continúa.";
+      });
+      return { restart };
+    })();
+    document.addEventListener("pointerdown", () => { if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {}); }, { once: true });
 
     const Pomodoro = {
       formatTime: (secs) => {
@@ -1722,7 +1867,7 @@ let events = [];
       check: (now) => {
         events.forEach((e, i) => {
           const eventTime = new Date(e.date).getTime();
-          const nowMs = now.getTime();
+          const nowMs = Date.now();
           if (e.notify && Math.abs(eventTime - nowMs) < 2000) {
             Synth.onTimerEnd();
             alarmLine.textContent = `Evento: ${e.title}`;
@@ -1753,6 +1898,7 @@ let events = [];
             try {
               localStorage.setItem(STORAGE_KEY, ev.target.result);
               loadSettings();
+              LanMonitor.restart();
               alarmLine.textContent = "Settings importados!";
               setTimeout(() => alarmLine.textContent = "", 2000);
             } catch (err) {
@@ -1802,6 +1948,9 @@ let events = [];
         timeSize: $("#timeSize").value,
         metaSize: $("#metaSize").value,
         spacing: $("#spacing").value,
+        lanEnabled: $("#lanEnabled").checked,
+        lanUrl: $("#lanUrl").value.trim(),
+        timezoneOffset: $("#timezoneOffset").value,
         ampm: $("#ampmToggle").checked,
         sound: $("#soundToggle").checked,
         nightMode: $("#nightMode").checked,
@@ -1844,6 +1993,10 @@ let events = [];
       $("#timeSize").value = s.timeSize;
       $("#metaSize").value = s.metaSize;
       $("#spacing").value = s.spacing;
+      $("#lanEnabled").checked = !!s.lanEnabled;
+      $("#lanUrl").value = s.lanUrl || DEFAULTS.lanUrl;
+      $("#timezoneOffset").value = String(s.timezoneOffset);
+      if (!$("#timezoneOffset").value) $("#timezoneOffset").value = DEFAULTS.timezoneOffset;
       $("#ampmToggle").checked = !!s.ampm;
       $("#soundToggle").checked = !!s.sound;
       $("#nightMode").checked = !!s.nightMode;
@@ -1892,10 +2045,10 @@ let events = [];
               radial-gradient(circle at 50% 50%, ${fluidPalette[4]} 0%, rgba(255,255,255,0.08) 18%, transparent 48%)`;
     }
 
-    function resolveColorStyle(now = new Date()) {
+    function resolveColorStyle(now = clockNow()) {
       const selected = $("#colorStyle").value || DEFAULTS.colorStyle;
       if (selected !== "random") return selected;
-      const hourKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}-${String(now.getHours()).padStart(2, "0")}`;
+      const hourKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-${String(now.getUTCDate()).padStart(2, "0")}-${String(now.getUTCHours()).padStart(2, "0")}`;
       if (lastRandomHourKey !== hourKey || !currentRandomColorStyle) {
         const options = ["rainbow", "fluid", "mono", "aurora", "plasma"].filter((style) => style !== currentRandomColorStyle);
         currentRandomColorStyle = options[Math.floor(Math.random() * options.length)];
@@ -1904,9 +2057,9 @@ let events = [];
       return currentRandomColorStyle;
     }
 
-    function syncColorStyleIfNeeded(now = new Date(), force = false) {
+    function syncColorStyleIfNeeded(now = clockNow(), force = false) {
       const selected = $("#colorStyle").value || DEFAULTS.colorStyle;
-      const hourKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}-${String(now.getHours()).padStart(2, "0")}`;
+      const hourKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-${String(now.getUTCDate()).padStart(2, "0")}-${String(now.getUTCHours()).padStart(2, "0")}`;
       const resolved = resolveColorStyle(now);
       const signature = `${selected}|${resolved}|${selected === "random" ? hourKey : ""}|${$("#clockText").value}`;
       if (!force && signature === lastAppliedColorSignature) return resolved;
@@ -1915,7 +2068,7 @@ let events = [];
       return resolved;
     }
 
-    function applyColorStyle(style, baseColor, now = new Date()) {
+    function applyColorStyle(style, baseColor, now = clockNow()) {
       const root = document.documentElement;
       const selected = String(resolveColorStyle(now) || "rainbow");
       let fill = rainbowPatterns[rainbowPatternIndex % rainbowPatterns.length];
@@ -2034,7 +2187,7 @@ let events = [];
       root.style.setProperty("--line-filter", lineFilters.length ? lineFilters.join(" ") : "none");
       applyColorStyle(s.colorStyle || DEFAULTS.colorStyle, s.clockText);
       lastAppliedColorSignature = "";
-      syncColorStyleIfNeeded(new Date(), true);
+      syncColorStyleIfNeeded(clockNow(), true);
       const line = $("#clockLine");
       line.style.fontFamily = isDseg ? selectedFont : "";
       line.classList.toggle("colorful", !!s.colorMode);
@@ -2131,7 +2284,7 @@ let events = [];
     function rotateRainbowPattern() {
       if (!$("#colorMode").checked) return;
       const selected = $("#colorStyle").value || DEFAULTS.colorStyle;
-      const style = resolveColorStyle(new Date());
+      const style = resolveColorStyle(clockNow());
       if (selected === "random") return;
       if (style === "fluid") {
         fluidPalette = [];
@@ -2141,7 +2294,7 @@ let events = [];
          document.documentElement.style.setProperty("--color-fill", pool[rainbowPatternIndex]);
        }
       lastAppliedColorSignature = "";
-      syncColorStyleIfNeeded(new Date(), true);
+      syncColorStyleIfNeeded(clockNow(), true);
     }
 
     function driftClockIfColorMode() {
@@ -2168,6 +2321,7 @@ let events = [];
 
     function formatDateEs(d) {
       const f = new Intl.DateTimeFormat("es-CU", {
+        timeZone: "UTC",
         weekday: "long",
         year: "numeric",
         month: "long",
@@ -2241,7 +2395,7 @@ let events = [];
         const code = String(d.code || "0");
         const weatherText = `${d.city}: ${weatherCodeText(code)} | Ahora ${d.current}°C | Max ${d.max} / Min ${d.min}`;
         
-        el.textContent = weatherText;
+        el.textContent = weatherText + (d.stale ? ' (última lectura guardada)' : '');
         el.dataset.code = code; // Guardar codigo para presentacion
         
         localStorage.setItem(CACHE_KEY, weatherText);
@@ -2258,7 +2412,7 @@ let events = [];
 
     function isNightModeActive(now) {
       if (!$("#nightMode").checked) return false;
-      const h = now.getHours();
+      const h = now.getUTCHours();
       return (h >= 22 || h < 6);
     }
 
@@ -2288,7 +2442,7 @@ let events = [];
       alarmActiveId = alarmId;
       alarmLine.textContent = `Alarma de turno ${alarmId} activa. Toca la pantalla para silenciar.`;
 
-      if (!canPlaySound(new Date())) {
+      if (!canPlaySound(clockNow())) {
         alarmLine.textContent = "Alarma detectada, pero sonido desactivado (modo nocturno o silencio).";
         alarmTimeout = setTimeout(() => stopAlarm("auto"), 60000);
         return;
@@ -2296,7 +2450,7 @@ let events = [];
 
       Synth.alarmPulse();
       alarmInterval = setInterval(() => {
-        if (!canPlaySound(new Date())) return;
+        if (!canPlaySound(clockNow())) return;
         Synth.alarmPulse();
       }, 900);
       alarmTimeout = setTimeout(() => stopAlarm("auto"), 60000);
@@ -2309,14 +2463,14 @@ let events = [];
       const time = $(`#alarm${alarmId}Time`).value || "";
       if (!/^\d{2}:\d{2}$/.test(time)) return false;
 
-      const currentHM = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+      const currentHM = `${String(now.getUTCHours()).padStart(2, "0")}:${String(now.getUTCMinutes()).padStart(2, "0")}`;
       if (time !== currentHM) return false;
 
       const daysCsv = getCheckedDays(String(alarmId)) || DEFAULT_DAYS;
       const daySet = new Set(daysCsv.split(",").filter(Boolean));
-      if (!daySet.has(String(now.getDay()))) return false;
+      if (!daySet.has(String(now.getUTCDay()))) return false;
 
-      const key = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}-${currentHM}`;
+      const key = `${now.getUTCFullYear()}-${String(now.getUTCMonth()+1).padStart(2,"0")}-${String(now.getUTCDate()).padStart(2,"0")}-${currentHM}`;
       if (lastAlarmMinuteKey[String(alarmId)] === key) return false;
       lastAlarmMinuteKey[String(alarmId)] = key;
       return true;
@@ -2328,37 +2482,37 @@ let events = [];
        const dateEl = $("#dateLine");
  
        function tick() {
-         const now = new Date();
+         const now = clockNow();
          applyNightVisual(now);
  
-         const hours24 = now.getHours();
+         const hours24 = now.getUTCHours();
          const useAmpm = use24Hour ? false : $("#ampmToggle").checked;
          const h = useAmpm ? (hours24 % 12 || 12) : hours24;
-         const m = String(now.getMinutes()).padStart(2, "0");
+         const m = String(now.getUTCMinutes()).padStart(2, "0");
          const ampm = hours24 < 12 ? "AM" : "PM";
  
          if ($("#colorMode").checked) syncColorStyleIfNeeded(now);
          renderTimeLine(String(h).padStart(2, "0"), m, useAmpm, ampm);
-         line.classList.toggle("blink-colon", now.getSeconds() % 2 === 1);
+         line.classList.toggle("blink-colon", now.getUTCSeconds() % 2 === 1);
          dateEl.textContent = formatDateEs(now);
  
-         const totalMin = hours24 * 60 + now.getMinutes();
-         if (now.getSeconds() === 0 && totalMin !== lastBeepMinute) {
+         const totalMin = hours24 * 60 + now.getUTCMinutes();
+         if (now.getUTCSeconds() === 0 && totalMin !== lastBeepMinute) {
            lastBeepMinute = totalMin;
  
            if (alarmMatch(1, now)) startAlarm("1");
            if (alarmMatch(2, now)) startAlarm("2");
  
            if (canPlaySound(now)) {
-             if (now.getMinutes() === 0) {
+             if (now.getUTCMinutes() === 0) {
                Synth.onHour();
-             } else if (now.getMinutes() === 30) {
+             } else if (now.getUTCMinutes() === 30) {
                Synth.onHalf();
              }
            }
          }
  
-         const sec = String(now.getSeconds()).padStart(2, "0");
+         const sec = String(now.getUTCSeconds()).padStart(2, "0");
          if (secondsLine.textContent !== sec) {
            secondsLine.textContent = sec;
            secondsLine.classList.toggle("breathe", breatheEnabled);
@@ -2392,11 +2546,22 @@ let events = [];
       panel.classList.remove("open");
     });
 
-    $("#panelFullscreenBtn").addEventListener("click", async () => {
+    async function toggleFullscreen() {
       try {
         if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
         else await document.exitFullscreen();
       } catch (_) {}
+    }
+
+    $("#panelFullscreenBtn").addEventListener("click", toggleFullscreen);
+    $("#fullscreenBtn").addEventListener("click", toggleFullscreen);
+    document.addEventListener("fullscreenchange", () => {
+      const active = !!document.fullscreenElement;
+      const button = $("#fullscreenBtn");
+      const label = active ? "Salir de pantalla completa" : "Activar pantalla completa";
+      button.textContent = active ? "⤢" : "⛶";
+      button.setAttribute("aria-label", label);
+      button.title = label;
     });
 
     document.querySelectorAll("#panel input, #panel select").forEach((el) => {
@@ -2418,9 +2583,13 @@ let events = [];
       lastRenderedClockKey = "";
       lastAppliedColorSignature = "";
       loadSettings();
+      LanMonitor.restart();
     });
 
     loadSettings();
+    LanMonitor.restart();
+    $("#lanEnabled").addEventListener("change", LanMonitor.restart);
+    $("#lanUrl").addEventListener("change", LanMonitor.restart);
     let showMoon = true;
     let showSales = true;
     let showClients = true;
@@ -2619,5 +2788,6 @@ let events = [];
       }
     });
   </script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

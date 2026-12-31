@@ -448,35 +448,49 @@ function detectImageExtension(string $url, string $contentType = ''): string {
     return '';
 }
 
-function downloadImageToBasePath(string $url, string $basePath): bool {
-    if (!is_string($url) || !preg_match('#^https?://#i', $url)) return false;
-    if (!is_dir(dirname($basePath)) || !is_writable(dirname($basePath))) return false;
+function downloadImageToBasePath(string $url, string $basePath): string {
+    if (!preg_match('#^https?://#i', $url)) return 'URL de imagen inválida.';
+    if (!is_dir(dirname($basePath)) || !is_writable(dirname($basePath))) return 'La carpeta de imágenes no es escribible.';
 
     $probe = dirname($basePath) . '/.writetest_' . uniqid('', true);
     $probeOk = @file_put_contents($probe, '1') !== false;
-    if (!$probeOk) return false;
+    if (!$probeOk) return 'No se pudo escribir en la carpeta de imágenes.';
     @unlink($probe);
 
     $res = httpGet($url, 20);
-    if ($res['code'] < 200 || $res['code'] >= 300 || $res['body'] === '') return false;
+    if ($res['code'] < 200 || $res['code'] >= 300 || $res['body'] === '') {
+        return $res['code'] > 0 ? 'El servidor de la imagen respondió con HTTP ' . $res['code'] . '.' : 'No se pudo conectar con el servidor de la imagen.';
+    }
+
+    $temp = @tempnam(dirname($basePath), '.imagen_');
+    if ($temp === false) return 'No se pudo crear un archivo temporal en la carpeta de imágenes.';
+    try {
 
     if (!function_exists('imagecreatefromstring')) {
         $ext = detectImageExtension($url, (string)($res['content_type'] ?? ''));
         if (!in_array($ext, ['.jpg', '.jpeg', '.webp', '.avif', '.png'], true)) {
-            return false;
+            return 'El formato de la imagen no es compatible.';
         }
-        return @file_put_contents($basePath . $ext, $res['body']) !== false;
+        if (@getimagesizefromstring($res['body']) === false) return 'El servidor no devolvió una imagen válida.';
+        if (@file_put_contents($temp, $res['body']) === false || !@rename($temp, $basePath . $ext)) return 'No se pudo guardar la imagen en la carpeta de productos.';
+        return '';
     }
 
     $im = @imagecreatefromstring($res['body']);
-    if ($im === false) return false;
+    if ($im === false) return 'La imagen recibida tiene un formato incompatible o está dañada.';
 
-    $okJ = @imagejpeg($im, $basePath . '.jpg', 86);
-    $okW = function_exists('imagewebp') ? @imagewebp($im, $basePath . '.webp', 82) : true;
-    $okA = function_exists('imageavif') ? @imageavif($im, $basePath . '.avif', 58, 6) : true;
+    $okJ = @imagejpeg($im, $temp, 86) && @rename($temp, $basePath . '.jpg');
+    foreach (['.webp' => 'imagewebp', '.avif' => 'imageavif'] as $ext => $encoder) {
+        if (!function_exists($encoder)) continue;
+        $encoded = $ext === '.webp' ? @$encoder($im, $temp, 82) : @$encoder($im, $temp, 58, 6);
+        if ($encoded) @rename($temp, $basePath . $ext);
+    }
     imagedestroy($im);
 
-    return (bool)$okJ;
+    return $okJ ? '' : 'No se pudo guardar la imagen en la carpeta de productos.';
+    } finally {
+        if (is_file($temp)) @unlink($temp);
+    }
 }
 
 function searchWikipediaCandidates(string $query): array {
@@ -631,33 +645,41 @@ function searchElYerroMenuCandidates(string $query): array {
     return array_values($cands);
 }
 
-function searchKatapulkCandidates(string $query): array {
+function searchMercatoriaCandidates(string $query): array {
     $query = toSafeQuery($query);
     $cands = [];
-    $searchUrl = 'https://www.katapulk.com/cu/global-search?' . http_build_query(['exclude' => 'false', 'global_search' => $query, 'order' => 'RELEVANCE', 'page' => 1]);
+    $searchUrl = 'https://www.mercatoria.store/catalog?' . http_build_query(['query' => $query, 'page' => 1]);
     $html = httpGet($searchUrl, 12)['body'] ?? '';
-    if (preg_match_all('~https?://[^"\'\\s<>]*katapulk[^"\'\\s<>]+\\.(?:jpg|jpeg|png|webp|avif)(?:\\?[^"\'\\s<>]*)?~i', $html, $m)) {
-        foreach (array_slice(array_unique($m[0]), 0, 8) as $img) addCandidates($cands, $img, 'Katapulk', $query, 58);
+
+    // El catálogo incluye los productos y sus imágenes en los datos de Next.js.
+    if (preg_match('~<script\b[^>]*\bid="__NEXT_DATA__"[^>]*>(.*?)</script>~is', $html, $match)) {
+        $data = json_decode($match[1], true);
+        $queries = $data['props']['pageProps']['dehydratedState']['queries'] ?? [];
+        foreach ($queries as $entry) {
+            $products = $entry['state']['data']['data'] ?? [];
+            if (!is_array($products)) continue;
+            foreach ($products as $product) {
+                if (!is_array($product) || empty($product['media']) || !is_array($product['media'])) continue;
+                $images = array_values(array_filter($product['media'], static function ($media): bool {
+                    return is_array($media) && ($media['type'] ?? '') === 'image' && !empty($media['url']);
+                }));
+                if (empty($images)) continue;
+                $mainImages = array_values(array_filter($images, static function (array $media): bool {
+                    return !empty($media['main']);
+                }));
+                $image = $mainImages[0] ?? $images[0];
+                addCandidates($cands, (string)$image['url'], 'Mercatoria', (string)($product['name'] ?? $query), 58);
+                if (count($cands) >= 8) return array_values($cands);
+            }
+        }
     }
     if (!empty($cands)) {
         return array_values($cands);
     }
 
-    $bing = searchBingImageCandidates(
-        $query,
-        'katapulk.com',
-        '~https?://[^"\'\\s<>]*katapulk[^"\'\\s<>]+\\.(?:jpg|jpeg|png|webp|avif)(?:\\?[^"\'\\s<>]*)?~i',
-        'Katapulk/Bing',
-        55
-    );
-    foreach ($bing as $cand) {
+    $embedded = searchBingEmbeddedImageCandidates($query, 'mercatoria.store', 'Mercatoria/Bing', 56);
+    foreach ($embedded as $cand) {
         addCandidates($cands, $cand['url'], $cand['source'], $cand['title'], $cand['score']);
-    }
-    if (empty($cands)) {
-        $embedded = searchBingEmbeddedImageCandidates($query, 'katapulk.com', 'Katapulk/Bing', 56);
-        foreach ($embedded as $cand) {
-            addCandidates($cands, $cand['url'], $cand['source'], $cand['title'], $cand['score']);
-        }
     }
     return array_values($cands);
 }
@@ -712,8 +734,8 @@ function searchBySkuCandidates(string $sku): array {
     $cands = [];
     if ($sku === '') return [];
 
-    $fromKatapulk = searchKatapulkCandidates($sku);
-    foreach ($fromKatapulk as $c) {
+    $fromMercatoria = searchMercatoriaCandidates($sku);
+    foreach ($fromMercatoria as $c) {
         addCandidates($cands, $c['url'], $c['source'], $c['title'], $c['score']);
     }
     if (!empty($cands)) {
@@ -753,7 +775,7 @@ $providerByName = [
     'supermarket23' => 'searchSupermarket23Candidates',
     'aliexpress' => 'searchAliExpressCandidates',
     'elyerromenu' => 'searchElYerroMenuCandidates',
-    'katapulk'  => 'searchKatapulkCandidates',
+    'mercatoria'  => 'searchMercatoriaCandidates',
     'amazon'    => 'searchAmazonCandidates',
     'sku'       => 'searchBySkuCandidates',
 ];
@@ -797,10 +819,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $dest = $IMAGE_DIR . $productId;
-        if (downloadImageToBasePath($imgUrl, $dest)) {
+        $error = downloadImageToBasePath($imgUrl, $dest);
+        if ($error === '') {
             jsonOut(['status' => 'success', 'msg' => 'Imagen aprobada y guardada en ' . $IMAGE_DIR]);
         }
-        jsonOut(['status' => 'error', 'msg' => 'No se pudo descargar ni guardar la imagen en ' . $IMAGE_DIR . '. Revise permisos o formato.']);
+        jsonOut(['status' => 'error', 'msg' => $error]);
     }
 
     jsonOut(['status' => 'error', 'msg' => 'Acción no soportada']);
@@ -838,7 +861,7 @@ $providers = [
     ['key' => 'wikipedia', 'label' => 'Wikipedia'],
     ['key' => 'supermarket23', 'label' => 'Supermarket23'],
     ['key' => 'aliexpress', 'label' => 'AliExpress (China)'],
-    ['key' => 'katapulk', 'label' => 'Katapulk'],
+    ['key' => 'mercatoria', 'label' => 'Mercatoria'],
     ['key' => 'amazon', 'label' => 'Amazon'],
     ['key' => 'sku', 'label' => 'SKU'],
 ];
@@ -928,7 +951,7 @@ $providers = [
             <button class="btn btn-success btn-sm provider-all-btn" onclick="runProviderAll('wikipedia')"><i class="fas fa-book me-1"></i>Wikipedia</button>
             <button class="btn btn-success btn-sm provider-all-btn" onclick="runProviderAll('supermarket23')"><i class="fas fa-store me-1"></i>Supermarket23</button>
             <button class="btn btn-success btn-sm provider-all-btn" onclick="runProviderAll('aliexpress')"><i class="fas fa-globe-asia me-1"></i>AliExpress</button>
-            <button class="btn btn-success btn-sm provider-all-btn" onclick="runProviderAll('katapulk')"><i class="fas fa-cart-shopping me-1"></i>Katapulk</button>
+            <button class="btn btn-success btn-sm provider-all-btn" onclick="runProviderAll('mercatoria')"><i class="fas fa-cart-shopping me-1"></i>Mercatoria</button>
             <button class="btn btn-success btn-sm provider-all-btn" onclick="runProviderAll('amazon')"><i class="fab fa-amazon me-1"></i>Amazon</button>
             <button class="btn btn-primary btn-sm provider-all-btn" onclick="runProviderAll('sku')"><i class="fas fa-barcode me-1"></i>Por SKU</button>
         </div>

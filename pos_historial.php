@@ -3,9 +3,10 @@
 // Endpoint para obtener historial de tickets de la sesión de caja actual
 header('Content-Type: application/json');
 ini_set('display_errors', 0);
-if (session_status() !== PHP_SESSION_ACTIVE) {
-    session_start();
-}
+require_once __DIR__ . '/pos_security.php';
+pos_security_bootstrap_session();
+pos_security_enforce_session(false);
+header('Cache-Control: no-store');
 require_once 'db.php';
 
 try {

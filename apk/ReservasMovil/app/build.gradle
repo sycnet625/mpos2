@@ -1,0 +1,18 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'net.palweb.reservas'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'net.palweb.reservas'
+        testInstrumentationRunner 'net.palweb.reservas.AccessInstrumentation'
+        minSdk 23
+        targetSdk 36
+        versionCode 14
+        versionName '2.3'
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-location:21.3.0'
+}

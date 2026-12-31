@@ -11,6 +11,9 @@
 if (!class_exists('PushManager')) {
     require_once __DIR__ . '/push_manager.php';
 }
+require_once __DIR__ . '/push_schema.php';
+require_once __DIR__ . '/pos_cocina_config.php';
+require_once __DIR__ . '/red_local.php';
 
 function push_notify_is_enabled(string $eventKey): bool
 {
@@ -33,6 +36,10 @@ function push_notify(
 ): void
 {
     try {
+        global $config;
+        require_once __DIR__ . '/config_loader.php';
+        if (($tipo === 'cocina' || $eventKey === 'kitchen_new_ticket')
+            && !pos_comandas_cocina_activas(is_array($config) ? $config : [])) return;
         if (!push_notify_is_enabled($eventKey)) return;
 
         // ── Auto-crear tablas si no existen ──────────────────────────────
@@ -49,29 +56,25 @@ function push_notify(
             UNIQUE KEY uk_ep (endpoint(500))
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
-        $pdo->exec("CREATE TABLE IF NOT EXISTS push_notifications (
-            id         INT AUTO_INCREMENT PRIMARY KEY,
-            tipo       VARCHAR(30)  NOT NULL,
-            event_key  VARCHAR(80)  NOT NULL DEFAULT '',
-            titulo     VARCHAR(200) NOT NULL,
-            cuerpo     TEXT,
-            url        VARCHAR(500),
-            leida      TINYINT(1)  DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            INDEX idx_tipo_leida (tipo, leida)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-        $pdo->exec("ALTER TABLE push_notifications ADD COLUMN IF NOT EXISTS event_key VARCHAR(80) NOT NULL DEFAULT '' AFTER tipo");
+        push_notifications_asegurar($pdo);
+        $ambito = is_array($config) ? $config : [];
 
         // ── Persistir notificación ────────────────────────────────────────
         $pdo->prepare(
-            "INSERT INTO push_notifications (tipo, event_key, titulo, cuerpo, url) VALUES (?, ?, ?, ?, ?)"
+            "INSERT INTO push_notifications (tipo, event_key, titulo, cuerpo, url, id_empresa, id_sucursal) VALUES (?, ?, ?, ?, ?, ?, ?)"
         )->execute([
             $tipo,
             mb_substr($eventKey, 0, 80),
             mb_substr($titulo, 0, 200),
             mb_substr($cuerpo, 0, 1000),
             mb_substr($url,    0, 500),
+            (int)($ambito['id_empresa'] ?? 1),
+            (int)($ambito['id_sucursal'] ?? 1),
         ]);
+
+        // Los avisos permanecen disponibles en la API local. No esperar a los
+        // proveedores push de los navegadores desde una venta o cierre de caja.
+        if (palweb_solo_lan()) return;
 
         // ── Obtener subscripciones destino ────────────────────────────────
         if ($tipo === 'todos') {

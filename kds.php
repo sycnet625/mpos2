@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/pos_security.php';
+require_once __DIR__ . '/red_local.php';
 pos_security_bootstrap_session();
 $kdsCsrfToken = pos_security_ensure_csrf_token();
 ?>
@@ -576,6 +577,7 @@ $kdsCsrfToken = pos_security_ensure_csrf_token();
 </div>
 <script>
 (function () {
+    if (<?= json_encode(palweb_solo_lan()) ?>) return;
     const PUSH_TIPO = 'cocina';
     const PUSH_CACHE_NAME = 'push-config-v1';
 
@@ -672,5 +674,6 @@ $kdsCsrfToken = pos_security_ensure_csrf_token();
     });
 })();
 </script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

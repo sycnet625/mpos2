@@ -2,9 +2,10 @@
 // ARCHIVO: modal_history.php
 // LÓGICA AUTÓNOMA PHP (AJAX)
 if (isset($_GET['render_mode'])) {
-    if (session_status() !== PHP_SESSION_ACTIVE) {
-        session_start();
-    }
+    require_once __DIR__ . '/pos_security.php';
+    pos_security_bootstrap_session();
+    pos_security_enforce_session(false);
+    header('Cache-Control: no-store');
     require_once 'db.php'; 
     ini_set('display_errors', 0);
     error_reporting(E_ALL);
@@ -314,7 +315,7 @@ if (isset($_GET['render_mode'])) {
                                     <i class="fas fa-cart-plus"></i>
                                 </button>
                                 <button class="btn btn-sm btn-secondary py-0 px-2 shadow-sm me-1"
-                                        onclick="saveSaleAsTemplate(<?php echo $t['id']; ?>, '<?php echo addslashes($t['cliente_nombre'] ?: ('Ticket #' . $t['id'])); ?>')"
+                                        onclick="saveSaleAsTemplate(<?php echo (int)$t['id']; ?>, <?php echo htmlspecialchars(json_encode((string)($t['cliente_nombre'] ?: ('Ticket #' . $t['id'])), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8'); ?>)"
                                         title="Guardar como plantilla">
                                     <i class="fas fa-bookmark"></i>
                                 </button>
@@ -363,7 +364,7 @@ if (isset($_GET['render_mode'])) {
                                             <td class="text-end <?php echo $isItemRef ? 'text-danger' : ''; ?>">$<?php echo number_format(abs($sub), 2); ?></td>
                                             <td class="text-end">
                                                 <?php if (!$isRef && !$isItemRef): ?>
-                                                    <button class="btn btn-xs btn-outline-danger py-0 px-2" style="font-size: 0.65rem;" onclick="refundItemFromHistorial(<?php echo $item['id']; ?>, '<?php echo addslashes($item['nombre_producto']); ?>')">DEVOLVER</button>
+                                                    <button class="btn btn-xs btn-outline-danger py-0 px-2" style="font-size: 0.65rem;" onclick="refundItemFromHistorial(<?php echo (int)$item['id']; ?>, <?php echo htmlspecialchars(json_encode((string)$item['nombre_producto'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8'); ?>)">DEVOLVER</button>
                                                 <?php else: ?>
                                                     <span class="text-muted small">-</span>
                                                 <?php endif; ?>

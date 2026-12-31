@@ -1,5 +1,8 @@
 <?php
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/red_local.php';
+
+$modoLanAgua = palweb_solo_lan();
 
 const TOKEN_FILE = __DIR__ . '/api/water_sync_token.txt';
 
@@ -461,11 +464,11 @@ function ensureWaterSyncTables(PDO $pdo): void {
       <div class="kpi-card kpi-mobile"><div class="kpi-label">Radio Base</div><div class="kpi-value"><?= h($snapshotData['movil_radio_base_codigo']) ?></div></div>
       <div class="kpi-card kpi-mobile"><div class="kpi-label">RSSI Celular</div><div class="kpi-value"><?= h($snapshotData['movil_radio_rssi_dbm']) ?> dBm</div></div>
       <div
-        class="kpi-card kpi-gray kpi-clickable"
+        class="kpi-card kpi-gray<?= $modoLanAgua ? '' : ' kpi-clickable' ?>"
         id="kpi-latlon"
         data-lat="<?= h($snapshotData['movil_lat']) ?>"
         data-lon="<?= h($snapshotData['movil_lon']) ?>"
-        title="Abrir ubicación en Google Maps"
+        title="<?= $modoLanAgua ? 'Coordenadas guardadas en el servidor' : 'Abrir ubicación en Google Maps' ?>"
       >
         <div class="kpi-label">Lat / Lon</div>
         <div class="kpi-value"><?= h($snapshotData['movil_lat']) ?><br><?= h($snapshotData['movil_lon']) ?></div>
@@ -538,6 +541,7 @@ function ensureWaterSyncTables(PDO $pdo): void {
       </tbody>
     </table>
   </div>
+  <?php if (!$modoLanAgua): ?>
   <script>
     (function () {
       var card = document.getElementById('kpi-latlon');
@@ -554,5 +558,7 @@ function ensureWaterSyncTables(PDO $pdo): void {
       });
     })();
   </script>
+  <?php endif; ?>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

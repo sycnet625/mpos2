@@ -353,8 +353,8 @@ function editSaleRenderPayments(pagos, total) {
         const val = pagoMap[m.id] !== undefined ? pagoMap[m.id] : 0;
         return `
         <div class="input-group input-group-sm mb-2">
-            <span class="input-group-text bg-${m.color_bootstrap || 'secondary'} text-white fw-bold"
-                  style="width:140px">${m.nombre}</span>
+            <span class="input-group-text bg-${escHtml(m.color_bootstrap || 'secondary')} text-white fw-bold"
+                  style="width:140px">${escHtml(m.nombre)}</span>
             <input type="number" class="form-control text-end edit-sale-payment-input"
                    data-method="${escHtml(m.id)}"
                    value="${val > 0 ? val.toFixed(2) : ''}"

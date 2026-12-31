@@ -4,7 +4,7 @@
 // ── Cabeceras de Seguridad HTTP ──────────────────────────────────────────────
 // pos.php usa autenticación por PIN (sin sesión PHP), por tanto no se
 // configura session_set_cookie_params aquí.
-header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://www.google-analytics.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; media-src 'self' https://assets.mixkit.co; connect-src 'self' https://www.google-analytics.com https://analytics.google.com https://stats.g.doubleclick.net; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
 header("Alt-Svc: h2=\":443\"; ma=86400");
 header("Strict-Transport-Security: max-age=31536000; includeSubDomains; preload");
 header("X-Content-Type-Options: nosniff");
@@ -52,6 +52,7 @@ if (session_status() !== PHP_SESSION_ACTIVE) {
 require_once 'db.php';
 require_once 'pos_audit.php';
 require_once 'config_loader.php';
+require_once 'lan_mode_badge.php';
 require_once 'combo_helper.php';
 require_once 'pos_session_helpers.php';
 
@@ -63,7 +64,7 @@ if ($posBasePath === '') {
 $posPrefix = $posBasePath === '/' ? '' : $posBasePath;
 $posDocumentBase = $posPrefix . '/';
 $posScopePath = $posPrefix . '/';
-$posUiVersion = 'V2.86';
+$posUiVersion = 'V3.15';
 
 function pos_is_authenticated(): bool
 {
@@ -92,6 +93,12 @@ function pos_ensure_csrf_token(): string
 function pos_enforce_session_security(): void
 {
     if (!pos_is_authenticated()) {
+        pos_ensure_csrf_token();
+        return;
+    }
+
+    if (pos_canon_session_expired()) {
+        pos_canon_clear_authentication();
         pos_ensure_csrf_token();
         return;
     }
@@ -148,6 +155,7 @@ function pos_require_csrf(array $input = []): void
     if ($token === '' || $sessionToken === '' || !hash_equals($sessionToken, $token)) {
         pos_json_error('Token CSRF inválido', 403);
     }
+    if (pos_is_authenticated()) pos_canon_touch_activity();
 }
 
 function pos_clean_text($value, int $maxLen = 255): string
@@ -200,6 +208,30 @@ function pos_normalize_items($items): array
 
 pos_enforce_session_security();
 $POS_CSRF_TOKEN = pos_ensure_csrf_token();
+if (isset($_GET['caja_lan'])) {
+    if (!palweb_solo_lan()) pos_json_error('Modo LAN desactivado', 404);
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') pos_json_error('Método no permitido', 405);
+    pos_require_csrf();
+    session_write_close();
+    $input = json_decode(file_get_contents('php://input', false, null, 0, 2048), true);
+    $dispositivo = $input['dispositivo'] ?? null;
+    $nombre = $input['nombre'] ?? null;
+    $ip = filter_var($_SERVER['REMOTE_ADDR'] ?? '', FILTER_VALIDATE_IP);
+    if (!is_string($dispositivo) || !preg_match('/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/', $dispositivo)
+        || !is_string($nombre) || $ip === false) {
+        pos_json_error('Datos de caja inválidos');
+    }
+    require_once __DIR__ . '/pos_lan_cajas.php';
+    try {
+        pos_lan_registrar_caja($pdo, (int)($config['id_empresa'] ?? 1), $dispositivo, pos_clean_text($nombre, 48), $ip);
+    } catch (PDOException $e) {
+        error_log('No se pudo registrar la caja LAN: ' . $e->getMessage());
+        pos_json_error('No se pudo registrar la caja en el servidor', 503);
+    }
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['status' => 'success']);
+    exit;
+}
 // Las lecturas conservan el contexto, pero no bloquean otras peticiones del cajero.
 // Los POST (por ejemplo cambiar almacén) mantienen la sesión escribible.
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && session_status() === PHP_SESSION_ACTIVE) {
@@ -211,6 +243,8 @@ function pos_image_meta(string $code): array {
     if ($safe === '' || !preg_match('/^[A-Za-z0-9_.-]+$/', $safe)) {
         return [false, 0];
     }
+    $aprobada = __DIR__ . '/assets/product_images/sync-aprobadas/' . $safe . '.img';
+    if (is_file($aprobada)) return [true, (int)filemtime($aprobada)];
     $bases = [
         __DIR__ . '/assets/product_images/' . $safe,
         dirname(__DIR__) . '/assets/product_images/' . $safe,
@@ -566,6 +600,7 @@ if (isset($_GET['inventario_api']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $EMP = (int)$ctxConfig['id_empresa'];
 
     require_once 'kardex_engine.php';
+    $syncEntreServidores = pos_sync_es_origen($EMP,$SUC);
 
     // Actualización de códigos de barras desde el POS (Modo Inventario)
     if ($accion === 'update_barcodes') {
@@ -620,6 +655,7 @@ if (isset($_GET['inventario_api']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->exec("ALTER TABLE mermas_cabecera ADD COLUMN IF NOT EXISTS id_almacen INT DEFAULT 1");
             $pdo->exec("ALTER TABLE mermas_cabecera ADD COLUMN IF NOT EXISTS fecha_registro DATETIME DEFAULT CURRENT_TIMESTAMP");
             $pdo->exec("CREATE TABLE IF NOT EXISTS mermas_detalle (id INT AUTO_INCREMENT PRIMARY KEY, id_merma INT, id_producto VARCHAR(50), cantidad DECIMAL(10,3), costo_al_momento DECIMAL(12,2), motivo_especifico TEXT) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+            if (!$pdo->inTransaction()) $pdo->beginTransaction();
             $totalCosto = 0;
             foreach ($items as $it) {
                 $p = $pdo->prepare("SELECT costo FROM productos WHERE codigo=? AND id_empresa=?");
@@ -650,6 +686,7 @@ if (isset($_GET['inventario_api']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 costo_unitario DECIMAL(12,2) NOT NULL,
                 subtotal DECIMAL(12,2) NOT NULL
             ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+            if (!$pdo->inTransaction()) $pdo->beginTransaction();
             $totalEntrada = 0;
             foreach ($items as $it) {
                 $p = $pdo->prepare("SELECT costo FROM productos WHERE codigo=? AND id_empresa=?");
@@ -692,23 +729,35 @@ if (isset($_GET['inventario_api']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
             // Buscar almacén destino en la misma BD (por nombre de sucursal o almacén)
             $destAlmID = null;
             $destSucID = null;
-            try {
-                $stmtDA = $pdo->prepare(
-                    "SELECT a.id as alm_id, a.id_sucursal as suc_id
-                     FROM almacenes a
-                     LEFT JOIN sucursales s ON a.id_sucursal = s.id
-                     WHERE a.id_empresa = ? AND COALESCE(a.activo, 1) = 1
-                       AND (a.nombre LIKE ? OR s.nombre LIKE ?)
-                     LIMIT 1"
-                );
-                $stmtDA->execute([$EMP, "%$destino%", "%$destino%"]);
-                $rowDA = $stmtDA->fetch(PDO::FETCH_ASSOC);
-                if ($rowDA) {
-                    $destAlmID = (int)$rowDA['alm_id'];
-                    $destSucID = (int)$rowDA['suc_id'];
+            if ($syncEntreServidores) {
+                $local = pos_sync_select($pdo, 'SELECT id FROM almacenes WHERE id_empresa=? AND id_sucursal=?
+                    AND id<>? AND COALESCE(activo,1)=1 AND (nombre=? OR CAST(id AS CHAR)=?) LIMIT 2',
+                    [$EMP,$SUC,$ALM,$destino,$destino]);
+                if (count($local) !== 1) {
+                    throw new Exception('Indique el nombre exacto o ID de un almacén de esta sucursal. Para otra sucursal use Dashboard → Sincronización.');
                 }
-            } catch (Exception $e) { /* tabla puede no existir aún */ }
+                $destAlmID = (int)$local[0]['id'];
+                $destSucID = $SUC;
+            } else {
+                try {
+                    $stmtDA = $pdo->prepare(
+                        "SELECT a.id as alm_id, a.id_sucursal as suc_id
+                         FROM almacenes a
+                         LEFT JOIN sucursales s ON a.id_sucursal = s.id
+                         WHERE a.id_empresa = ? AND COALESCE(a.activo, 1) = 1
+                           AND (a.nombre LIKE ? OR s.nombre LIKE ?)
+                         LIMIT 1"
+                    );
+                    $stmtDA->execute([$EMP, "%$destino%", "%$destino%"]);
+                    $rowDA = $stmtDA->fetch(PDO::FETCH_ASSOC);
+                    if ($rowDA) {
+                        $destAlmID = (int)$rowDA['alm_id'];
+                        $destSucID = (int)$rowDA['suc_id'];
+                    }
+                } catch (Exception $e) { /* tabla puede no existir aún */ }
+            }
 
+            if (!$pdo->inTransaction()) $pdo->beginTransaction();
             $estadoTransf = $destAlmID ? 'COMPLETADO' : 'PENDIENTE';
             $totalItems = count($items);
             $pdo->prepare(
@@ -845,7 +894,7 @@ $config = array_merge([
     "marca_sistema_nombre" => "PalWeb POS Marinero",
     "marca_empresa_nombre" => "MI TIENDA",
     "tienda_nombre" => "MI TIENDA",
-    "cajeros" => [["nombre" => "Admin", "pin" => "0000", "rol" => "admin"]],
+    "cajeros" => [],
     "id_empresa" => 1,
     "id_almacen" => 1,
     "id_sucursal" => 1,
@@ -1063,24 +1112,6 @@ try {
 <html lang="es">
 <head>
 <base href="<?php echo htmlspecialchars($posDocumentBase, ENT_QUOTES, 'UTF-8'); ?>">
-<!-- Google tag (gtag.js) -->
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-
-  gtag('config', 'G-ZM015S9N6M');
-  window.addEventListener('load', () => {
-    const loadAnalytics = () => {
-      const script = document.createElement('script');
-      script.async = true;
-      script.src = 'https://www.googletagmanager.com/gtag/js?id=G-ZM015S9N6M';
-      document.head.appendChild(script);
-    };
-    if ('requestIdleCallback' in window) requestIdleCallback(loadAnalytics, {timeout: 5000});
-    else setTimeout(loadAnalytics, 1500);
-  }, {once: true});
-</script>
 
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
@@ -1099,13 +1130,19 @@ try {
         .right-panel { flex-grow: 1; display: flex; flex-direction: column; background: #e9ecef; padding: 10px; overflow: hidden; position: relative; }
         @media (orientation: landscape) { .pos-container { flex-direction: row; } .left-panel { width: 35%; min-width: 340px; max-width: 420px; } .right-panel { width: 65%; } #keypadContainer { display: grid !important; } #toggleKeypadBtn { display: none !important; } }
         @media (orientation: portrait) { .pos-container { flex-direction: column; } .left-panel { width: 100%; height: 45%; border-right: none; border-bottom: 2px solid #ccc; order: 1; } .right-panel { width: 100%; height: 55%; order: 2; padding: 5px; } #keypadContainer { display: none; } #toggleKeypadBtn { display: block; width: 100%; margin-bottom: 5px; } .controls-wrapper { padding-bottom: 10px; } body.inventory-mode-active #btnApplyInventorySearch { display: block !important; } }
-        .cart-item { padding: 8px 12px; border-bottom: 1px solid #f0f0f0; cursor: pointer; position: relative; font-size: 0.95rem; }
+        #cartContainer { touch-action: pan-y; }
+        .totals-area #totalAmount { font-size: calc((1.75rem - 2pt) * var(--cart-text-scale, 1)); line-height: 1.1; }
+        .totals-area #totalAmount .fs-6 { font-size: calc(1rem * var(--cart-text-scale, 1)) !important; }
+        .cart-item { padding: 5px 12px; line-height: 1.25; border-bottom: 1px solid #f0f0f0; cursor: pointer; position: relative; font-size: calc(0.95rem * var(--cart-text-scale, 1)); }
+        .cart-item > .d-flex { gap: 8px; }
+        .cart-item > .d-flex > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+        .cart-item > .d-flex > span:last-child { flex-shrink: 0; white-space: nowrap; }
         .cart-item.selected { background: #e8f0fe; border-left: 4px solid #0d6efd; }
         .cart-remove-btn { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; width: 20px; height: 20px; margin: 0 4px 0 0; padding: 0; border: 0; border-radius: 50%; background: #dc3545; color: #fff; font-size: 15px; font-weight: 900; line-height: 1; cursor: pointer; }
         .cart-remove-btn:hover { background: #b02a37; }
-        .cart-note { font-size: 0.75rem; color: #d63384; font-style: italic; display: block; }
-        .discount-tag { font-size: 0.7rem; background: #dc3545; color: white; padding: 1px 4px; border-radius: 3px; margin-left: 5px; }
-        .price-origin-tag { font-size: 0.68rem; background: #d9f7ff; color: #0b7285; padding: 1px 5px; border-radius: 999px; margin-left: 5px; font-weight: 700; border: 1px solid #9eeaf9; }
+        .cart-note { font-size: 0.79em; color: #d63384; font-style: italic; display: block; }
+        .discount-tag { font-size: 0.74em; background: #dc3545; color: white; padding: 1px 4px; border-radius: 3px; margin-left: 5px; }
+        .price-origin-tag { font-size: 0.72em; background: #d9f7ff; color: #0b7285; padding: 1px 5px; border-radius: 999px; margin-left: 5px; font-weight: 700; border: 1px solid #9eeaf9; }
         .pin-brand-logo {
             width: 203px; height: 76px; object-fit: cover; border-radius: 18px; padding: 6px;
             background: rgba(255,255,255,0.95); border: 1px solid #dbe3ee; box-shadow: 0 12px 28px rgba(15,23,42,.12);
@@ -1139,6 +1176,7 @@ try {
         .btn-pay:active { filter: none; box-shadow: 0 2px 4px -2px rgba(0,0,0,0.2) inset, 0 1px 3px 0 rgba(0,0,0,0.12); transform: scale(0.98); }
         .keypad-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
         .action-row { display: flex; gap: 6px; margin-bottom: 6px; }
+        #posPanel .action-row .btn-ctrl { height: 24px; }
         .c-yellow {
             background: linear-gradient(175deg, #ffe066 0%, #ffc107 60%, #e0a800 100%) !important;
             color: #212529 !important; border-color: #c79200 !important;
@@ -1314,6 +1352,14 @@ try {
         .category-btn { padding: 8px 16px; border: none; border-radius: 20px; font-weight: 600; background: white; color: #555; white-space: nowrap; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
         .category-btn.active { background: #0d6efd; color: white; }
         .product-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); gap: 10px; overflow-y: auto; padding-bottom: 80px; }
+        .catalog-sync-indicator { position: absolute; right: 14px; bottom: 12px; z-index: 5; max-width: calc(100% - 28px); padding: 4px 8px; border-radius: 6px; background: rgba(255,255,255,.94); border: 1px solid #cbd5df; color: #344150; font-size: .68rem; box-shadow: 0 1px 5px rgba(0,0,0,.16); pointer-events: none; }
+        body.inventory-mode-active .cart-list { background: repeating-linear-gradient(135deg, #fff2a8 0, #fff2a8 36px, #252115 36px, #252115 40px) !important; }
+        body.inventory-mode-active .cart-item { background: rgba(255, 253, 236, .96); }
+        body.inventory-mode-active .cart-item.selected { background: #e8f0fe; }
+        body.inventory-mode-active #cartEmptyState { color: #211c0b !important; text-shadow: 0 1px 2px #fff2a8, 0 0 8px #fff2a8; }
+        body.inventory-mode-active .product-grid { background: #fff4c9 url('assets/img/inventario-mantenimiento.svg') center center / cover no-repeat; border-radius: 8px; }
+        body.inventory-mode-active::after { content: ''; position: fixed; inset: 0; z-index: 1100; pointer-events: none; border: 9px solid transparent; border-image: repeating-linear-gradient(135deg, #ffd000 0 18px, #171717 18px 36px) 9; }
+        @media (max-width: 600px) { body.inventory-mode-active::after { border-width: 6px; } .catalog-sync-indicator { right: 9px; bottom: 8px; font-size: .62rem; } }
         .product-card { background: white; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 5px rgba(0,0,0,0.08); display: flex; flex-direction: column; position: relative !important; min-height: 180px; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
         .product-card.disabled { opacity: 0.5; pointer-events: none; }
         .product-img-container { width: 100%; aspect-ratio: 4/3; background: #eee; display: flex; align-items: center; justify-content: center; overflow: hidden; }
@@ -1625,6 +1671,7 @@ try {
         }
     </style>
 
+<link rel="stylesheet" href="assets/css/pos-appearance.css?v=<?php echo htmlspecialchars($posUiVersion, ENT_QUOTES, 'UTF-8'); ?>">
 <link rel="manifest" href="manifest-pos.php?v=20260613-pwa3">
 <meta name="theme-color" content="#2c3e50">
 <link rel="apple-touch-icon" href="icon-pos-192.png">
@@ -1683,6 +1730,8 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
 
 <div id="pinOverlay">
     <div class="pin-box">
+        <?php palweb_lan_badge_render('pos'); ?>
+        <button type="button" class="btn btn-warning btn-sm mb-2 text-break" data-lan-caja>Elegir nombre de caja</button>
 
         <!-- Banner de instalación PWA — JS lo muestra solo si no está instalado -->
         <div id="pwaBanner">
@@ -1705,7 +1754,18 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
             <button id="btnDismissPwa" onclick="dismissPwaBanner()">Ahora no</button>
         </div>
 
-        <?php $loginLogo = !empty($posLoginBrandLogo) ? $posLoginBrandLogo : $systemBrandLogo; ?>
+        <?php
+        // Si una imagen configurada fue eliminada, usar el siguiente logo disponible.
+        $loginLogo = '';
+        foreach ([$posLoginBrandLogo, $systemBrandLogo, '00LOGO OFICIAL.jpg'] as $candidate) {
+            $candidate = trim($candidate);
+            if ($candidate === '') continue;
+            if (preg_match('~^https?://~i', $candidate) || is_file(__DIR__ . '/' . ltrim($candidate, '/'))) {
+                $loginLogo = $candidate;
+                break;
+            }
+        }
+        ?>
         <?php if ($loginLogo !== ''): ?>
             <img src="<?php echo htmlspecialchars($loginLogo); ?>" alt="<?php echo htmlspecialchars($systemBrandName); ?>" class="pin-brand-logo">
         <?php endif; ?>
@@ -1787,16 +1847,91 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
             </div>
             <div class="modal-body">
                 <div id="pendingSyncStatus" class="text-center text-muted py-2">Consultando pendientes...</div>
+                <div id="pendingSyncAttempt" class="small text-center mb-2" role="status"></div>
                 <div class="row g-2 text-center mb-3">
                     <div class="col-6"><div class="border rounded p-2"><div id="pendingSyncTotal" class="fs-3 fw-bold text-warning">0</div><small class="text-muted">Pendientes</small></div></div>
                     <div class="col-6"><div class="border rounded p-2"><div id="pendingSyncErrors" class="fs-3 fw-bold text-danger">0</div><small class="text-muted">Errores</small></div></div>
                 </div>
                 <div id="pendingSyncSources" class="small text-muted mb-2"></div>
-                <div id="pendingSyncLast" class="small text-muted"></div>
+                <div id="pendingSyncLast" class="small text-muted mb-2"></div>
+                <div id="pendingSyncStorage" class="small mb-2"></div>
+                <div id="pendingSyncList" style="max-height: 45vh; overflow-y: auto" aria-label="Tickets pendientes"></div>
             </div>
             <div class="modal-footer p-2">
                 <button type="button" class="btn btn-outline-secondary btn-sm" onclick="refreshPendingSyncPanel()"><i class="fas fa-sync me-1"></i>Actualizar</button>
+                <button type="button" class="btn btn-outline-primary btn-sm" onclick="exportPendingSales()">Descargar copia</button>
+                <button type="button" class="btn btn-outline-primary btn-sm" onclick="document.getElementById('pendingBackupFile').click()">Recuperar copia</button>
+                <input id="pendingBackupFile" type="file" accept="application/json,.json" hidden onchange="importPendingSales(this)">
                 <button type="button" id="pendingSyncRunBtn" class="btn btn-warning btn-sm fw-bold" onclick="syncManual()"><i class="fas fa-cloud-upload-alt me-1"></i>Sincronizar ahora</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="posAppearanceModal" tabindex="-1" aria-labelledby="posAppearanceTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="posAppearanceTitle"><i class="fas fa-cog me-2" aria-hidden="true"></i>Configuración del POS</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+            <div class="modal-body">
+                <label for="posCartView" class="form-label fw-bold">1. Vista del carrito</label>
+                <select id="posCartView" class="form-select mb-3" data-pos-option="cartView">
+                    <option value="classic">Vista actual</option>
+                    <option value="columns">Columnas: cantidad, producto, precio e importe</option>
+                </select>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="posDarkMode" data-pos-option="darkMode">
+                    <label class="form-check-label" for="posDarkMode"><i class="fas fa-moon me-1" aria-hidden="true"></i>Modo oscuro</label>
+                </div>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="posStrongSelection" data-pos-option="strongSelection">
+                    <label class="form-check-label" for="posStrongSelection">2. Resaltar más el producto seleccionado</label>
+                </div>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="posUniformProducts" data-pos-option="uniformProducts">
+                    <label class="form-check-label" for="posUniformProducts">3. Fotos uniformes y precios destacados</label>
+                </div>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="posConsistentColors" data-pos-option="consistentColors">
+                    <label class="form-check-label" for="posConsistentColors">4. Colores por acción: cobrar, borrar y avisos</label>
+                </div>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="posCompactHeader" data-pos-option="compactHeader">
+                    <label class="form-check-label" for="posCompactHeader">5. Cabecera compacta</label>
+                </div>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="posHideLanBanner" data-pos-option="hideLanBanner">
+                    <label class="form-check-label" for="posHideLanBanner">Ocultar cartel de modo LAN</label>
+                </div>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="posHideEmptyPanel" data-pos-option="hideEmptyPanel">
+                    <label class="form-check-label" for="posHideEmptyPanel">Ocultar panel izquierdo cuando el carrito esté vacío</label>
+                    <div class="small text-muted">El catálogo ocupa toda la pantalla. El panel reaparece al añadir un producto.</div>
+                </div>
+                <hr>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="posShowSaleTicket" data-pos-option="showSaleTicket">
+                    <label class="form-check-label" for="posShowSaleTicket">Mostrar ticket después de cada venta</label>
+                    <div class="small text-muted">Puedes cambiarlo para una venta desde la opción de ticket al cobrar.</div>
+                </div>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="posSyncDetails" data-pos-option="syncDetails">
+                    <label class="form-check-label" for="posSyncDetails">6. Mostrar conexión, ventas pendientes y última sincronización</label>
+                </div>
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" id="posRememberAppearance" data-pos-option="remember">
+                    <label class="form-check-label" for="posRememberAppearance">8. Recordar mis preferencias de cajero en este dispositivo</label>
+                </div>
+                <div class="mt-3">
+                    <label for="posCartTextSize" class="form-label">Tamaño del texto del carrito: <output id="posCartTextSizeValue" for="posCartTextSize">100%</output></label>
+                    <input id="posCartTextSize" class="form-range" type="range" min="65" max="180" step="5" value="100">
+                    <p class="small text-muted mb-0">También puedes ajustarlo con dos dedos sobre el carrito. Los cambios se aplican al momento.</p>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-primary" data-bs-dismiss="modal">Listo</button>
             </div>
         </div>
     </div>
@@ -1805,6 +1940,13 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
 <div class="pos-container">
     <div class="left-panel">
         <div class="px-2 pt-2 pb-1 bg-dark-blue text-white top-bar shadow-sm" style="display:flex; flex-direction:column; gap:6px;">
+            <?php palweb_lan_badge_render('pos'); ?>
+            <div class="d-flex align-items-stretch gap-1">
+                <button type="button" class="btn btn-warning btn-sm text-break flex-grow-1" data-lan-caja>Elegir nombre de caja</button>
+                <button id="btnCaja" onclick="checkCashRegister()" class="btn btn-sm btn-light text-primary inv-btn border-primary shadow-sm" title="Abrir o cerrar caja" style="width: 64px; flex: 0 0 64px;">
+                    <i class="fas fa-cash-register"></i>
+                </button>
+            </div>
             <!-- Fila 1: Cajero + Estado de conexión -->
             <div class="d-flex justify-content-between align-items-center">
                 <div class="d-flex align-items-center gap-1">
@@ -1814,40 +1956,37 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
                     <span class="pos-version-badge" title="Versión de la interfaz POS">POS <?php echo htmlspecialchars($posUiVersion, ENT_QUOTES, 'UTF-8'); ?></span>
                 </div>
                 <div class="d-flex align-items-center gap-1">
-                    <button id="btnSync" onclick="syncOfflineQueue()" class="btn btn-sm btn-warning text-dark px-2 d-none" title="Sincronizar cola offline">
+                    <button id="btnSync" onclick="openPendingSyncPanel()" class="btn btn-sm btn-warning text-dark px-2 d-none" title="Ver ventas pendientes de sincronización">
                         <i class="fas fa-sync"></i>
                     </button>
                     <a href="cocina_tickets.php" target="_blank" rel="noopener" class="btn btn-sm btn-light text-danger px-2 inv-btn" title="Pantalla de Cocina" style="font-size: 1.1rem; padding: 2px 8px !important;">
                         <i class="fas fa-fire"></i>
                     </a>
-                    <button id="btnCaja" onclick="checkCashRegister()" class="btn btn-sm btn-light text-primary px-2 inv-btn border-primary shadow-sm" title="Caja" style="font-size: 1.1rem; padding: 2px 8px !important;">
-                        <i class="fas fa-cash-register"></i>
-                    </button>
+                    <a href="customer_display.php" target="_blank" class="btn btn-sm btn-outline-info px-2 inv-btn" title="Pantalla del cliente">
+                        <i class="fas fa-desktop"></i>
+                    </a>
                     <span id="netStatus" class="badge bg-success px-2" style="font-size:0.7rem;">
                         <i class="fas fa-wifi"></i>
-                    </span>
-                    <span id="authModeBadge" class="badge bg-secondary px-2" style="font-size:0.7rem;" title="Estado de autenticación">
-                        <i class="fas fa-lock"></i> SIN SESIÓN
                     </span>
                 </div>
             </div>
             <!-- Fila 2: Sucursal/Almacén + Botones de acción -->
             <div class="d-flex justify-content-between align-items-center">
                 <div class="d-flex align-items-center gap-1">
-                    <span class="badge bg-light text-dark" style="font-size:0.68rem; padding:3px 6px;" title="Marca">
+                    <span class="badge bg-light text-dark pos-context-detail" style="font-size:0.68rem; padding:3px 6px;" title="Marca">
                         <i class="fas fa-layer-group"></i> <?php echo htmlspecialchars($companyBrandName); ?>
                     </span>
-                    <span class="badge bg-secondary" style="font-size:0.68rem; padding:3px 6px;" title="Sucursal">
+                    <span class="badge bg-secondary pos-context-detail" style="font-size:0.68rem; padding:3px 6px;" title="Sucursal">
                         <i class="fas fa-building"></i> <span id="ctxSucursalBadge"><?php echo $sucursalID; ?></span>
                     </span>
-                    <span class="badge bg-secondary" style="font-size:0.68rem; padding:3px 6px;" title="Almacén">
+                    <span class="badge bg-secondary pos-context-detail" style="font-size:0.68rem; padding:3px 6px;" title="Almacén">
                         <i class="fas fa-warehouse"></i> <span id="ctxAlmacenBadge"><?php echo $almacenID; ?></span>
+                    </span>
+                    <span id="authModeBadge" class="badge bg-secondary px-2" style="font-size:0.7rem;" title="Estado de autenticación">
+                        <i class="fas fa-lock"></i> SIN SESIÓN
                     </span>
                 </div>
                 <div class="d-flex align-items-center gap-1">
-                    <a href="customer_display.php" target="_blank" class="btn btn-sm btn-outline-info px-2 inv-btn" title="Pantalla del cliente">
-                        <i class="fas fa-desktop"></i>
-                    </a>
                     <button class="btn btn-sm btn-outline-warning position-relative px-2 animate__animated inv-btn" id="btnSelfOrders" onclick="openSelfOrdersModal()" title="Autopedidos">
                         <i class="fas fa-mobile-alt"></i>
                         <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger d-none" id="selfOrderBadge" style="font-size:0.6rem;">0</span>
@@ -1870,6 +2009,8 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
                 </div>
             </div>
         </div>
+
+        <button type="button" id="posSyncSummary" class="pos-sync-summary" hidden onclick="openPendingSyncPanel()" aria-label="Ver estado de conexión y ventas pendientes"></button>
 
         <!-- Banner visible solo en modo inventario -->
         <div id="invModeBanner" style="display:none;background:#2c3e50;color:#ffc107;padding:7px 12px;font-weight:700;font-size:0.82rem;text-align:center;letter-spacing:0.04em;">
@@ -1900,10 +2041,10 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
             </div>
         </div>
 
-        <div class="px-3 py-2 bg-light border-top totals-area">
+        <div class="px-3 py-1 bg-light border-top totals-area">
             <div class="d-flex justify-content-between align-items-end">
-                <div class="small text-muted">Items: <span id="totalItems">0</span> &nbsp;Líneas: <span id="totalLines">0</span></div>
-                <div class="fs-3 fw-bold text-dark text-end" id="totalAmount">$0.00</div>
+                <div class="small text-muted"><button type="button" id="collapsePosKeypad" class="pos-collapse-keypad" onclick="PosAppearance.toggleKeypad()" aria-label="Ocultar botones del teclado" aria-expanded="true" aria-controls="keypadContainer"><i class="fas fa-arrow-down" aria-hidden="true"></i></button> Items: <span id="totalItems">0</span> &nbsp;Líneas: <span id="totalLines">0</span></div>
+                <div class="fw-bold text-dark text-end" id="totalAmount">$0.00</div>
             </div>
         </div>
 
@@ -1926,7 +2067,7 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
                         <button class="btn-ctrl c-red flex-grow-1" onclick="removeItem()"><i class="fas fa-trash"></i></button>
                     </div>
                     <div class="keypad-grid">
-                        <button class="btn-ctrl c-grey" onclick="askQty()">Cnt</button>
+                        <button type="button" id="btnPosAppearance" class="btn-ctrl c-grey" onclick="PosAppearance.open()" title="Configuración del POS"><i class="fas fa-cog" aria-hidden="true"></i> Config.</button>
                         <button class="btn-ctrl c-purple" onclick="applyDiscount()">% Item</button>
                         <button id="btnGlobalDiscount" class="btn-ctrl c-purple" onclick="applyGlobalDiscount()">% Total</button>
                         <button class="btn-ctrl c-blue" onclick="addNote()"><i class="fas fa-pen"></i></button>
@@ -2007,6 +2148,7 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
                 <button id="btnApplyInventorySearch" class="btn btn-light border-0" onclick="forceInventorySearch()" title="Aplicar filtro por nombre"><i class="fas fa-filter"></i><span class="d-none d-sm-inline ms-1">Filtrar</span></button>
                 <button class="btn btn-light border-0" onclick="document.getElementById('searchInput').value='';filterProducts()">X</button>
                 <button id="btnHotkeyHelp" class="btn btn-light border-0" onclick="toggleHotkeyPanel()" title="Atajos de teclado">⌨</button>
+                <button type="button" id="btnPosAppearanceCatalog" class="btn btn-light border-0" onclick="PosAppearance.open()" title="Configuración del POS" aria-label="Configuración del POS"><i class="fas fa-cog" aria-hidden="true"></i></button>
             </div>
             <div id="posClock"><span class="clock-h">12</span><span class="clock-sep">:</span><span class="clock-m">00</span><span class="clock-ampm" style="font-size:0.7rem; letter-spacing:0; margin-left:3px; opacity:0.85;">AM</span></div>
             <button id="btnLockScreen" class="btn btn-outline-secondary btn-sm ms-2" onclick="lockPos()" title="Bloquear terminal"><i class="fas fa-lock"></i></button>
@@ -2051,6 +2193,7 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
             <div style="height:1px; background:#dee2e6; margin-bottom:6px;"></div>
         </div>
         <div class="product-grid" id="productContainer"></div>
+        <span id="catalogSyncIndicator" class="catalog-sync-indicator" title="Última actualización del catálogo">Catálogo: --</span>
     </div>
 </div>
 
@@ -2177,6 +2320,7 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
     let currentSaleTotal = 0;
     let currentPaymentMode = 'cash';
     window.POS_CSRF_TOKEN_VALUE = <?php echo json_encode($POS_CSRF_TOKEN); ?>;
+    window.POS_APPEARANCE_USER = <?php echo json_encode(!empty($_SESSION['cajero_appearance_id']) ? ['id' => $_SESSION['cajero_appearance_id'], 'empresa' => (int)($_SESSION['id_empresa'] ?? $config['id_empresa'] ?? 1)] : null, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
     window.POS_ACTIVE_CONTEXT = {
         id_empresa: <?php echo (int)($_SESSION['id_empresa'] ?? $config['id_empresa'] ?? 1); ?>,
         id_sucursal: <?php echo (int)($_SESSION['id_sucursal'] ?? $config['id_sucursal'] ?? 1); ?>,
@@ -2301,8 +2445,10 @@ window.verifyPin = function() { /* se activa tras cargar pos1.js */ };
 </script>
 
 <script src="assets/js/pos-refund-auth.js?v=<?php echo htmlspecialchars($posUiVersion, ENT_QUOTES, 'UTF-8'); ?>"></script>
+<script src="assets/js/pos-appearance.js?v=<?php echo htmlspecialchars($posUiVersion, ENT_QUOTES, 'UTF-8'); ?>"></script>
 <script src="pos1.js?v=<?php echo htmlspecialchars($posUiVersion, ENT_QUOTES, 'UTF-8'); ?>"></script>
 <script src="pos-offline-system.js?v=<?php echo htmlspecialchars($posUiVersion, ENT_QUOTES, 'UTF-8'); ?>"></script>
+<script src="assets/js/pos-lan-caja.js?v=2" data-registrar-lan="<?= palweb_solo_lan() ? '1' : '0' ?>" defer></script>
 
 <script>
 // ── PWA Install Banner ────────────────────────────────────────────────────────
@@ -2524,7 +2670,7 @@ window.updateCartBackground = function (sucursalId) {
 
         try {
             // Persistir en sesión PHP solo cuando el login realmente creó sesión en backend.
-            if (navigator.onLine && _pickerContext && _pickerContext.serverAuthenticated === true) {
+            if (_pickerContext && _pickerContext.serverAuthenticated === true) {
                 try {
                     const resp = await fetch('pos.php?set_almacen=1', {
                         method: 'POST',
@@ -2589,7 +2735,7 @@ window.updateCartBackground = function (sucursalId) {
 <div class="modal fade" id="priceModeModal" tabindex="-1">
     <div class="modal-dialog modal-dialog-centered" style="max-width:360px">
         <div class="modal-content border-0 shadow-lg" style="border-radius:18px;overflow:hidden">
-            <div class="modal-header border-0 text-white" style="background:#0dcaf0">
+            <div class="modal-header border-0 bg-info text-dark">
                 <h6 class="modal-title fw-bold"><i class="fas fa-tags me-2"></i>Origen del Precio</h6>
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
@@ -2606,7 +2752,7 @@ window.updateCartBackground = function (sucursalId) {
                         <i class="fas fa-tags me-2 text-warning"></i>Precio Mayorista
                         <div class="small fw-normal text-muted mt-1">Precio mayorista de la sucursal. Si no hay uno, usa el mayorista global y si tampoco, el precio general.</div>
                     </button>
-                    <div class="px-4 py-3" style="border-radius:12px; border:2px solid #dc3545; background:#fff5f5;">
+                    <div class="px-4 py-3 pos-price-adjust-box" style="border-radius:12px; border:2px solid #dc3545; background:#fff5f5;">
                         <div class="fw-bold mb-2"><i class="fas fa-percent me-2 text-danger"></i>Porcentaje sobre precio base</div>
                         <div class="small text-muted mb-2">Aplica un porcentaje al precio de venta normal. Puede ser negativo o positivo.</div>
                         <div class="input-group input-group-sm mb-2">
@@ -2801,7 +2947,7 @@ window.updateCartBackground = function (sucursalId) {
     </div>
 </div>
 
-<audio id="alertSound" src="https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3" preload="auto"></audio>
+<audio id="alertSound" src="assets/audio/chime_bell.mp3" preload="auto"></audio>
 
 <script>
     function escapeHtml(str) {
@@ -2934,5 +3080,6 @@ window.updateCartBackground = function (sucursalId) {
 
 <?php include_once 'modal_close_register.php'; ?>
 
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

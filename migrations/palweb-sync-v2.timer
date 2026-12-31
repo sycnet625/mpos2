@@ -1,0 +1,10 @@
+[Unit]
+Description=Comprobación de tareas de sincronización de PalWeb
+
+[Timer]
+OnCalendar=minutely
+Persistent=true
+RandomizedDelaySec=10
+
+[Install]
+WantedBy=timers.target

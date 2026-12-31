@@ -1,5 +1,6 @@
 <?php
-session_start();
+require_once __DIR__ . '/pos_security.php';
+pos_security_bootstrap_session();
 header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
 header("Pragma: no-cache");
 header("Expires: 0");
@@ -8,9 +9,22 @@ if (!isset($_SESSION['admin_logged_in']) || $_SESSION['admin_logged_in'] !== tru
     header('Location: login.php');
     exit;
 }
+if (pos_canon_session_expired()) {
+    pos_canon_clear_authentication();
+    header('Location: login.php');
+    exit;
+}
+pos_security_enforce_session(false);
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+    pos_security_require_csrf($_POST);
+}
 
 ini_set('display_errors', 0);
 require_once 'db.php';
+require_once __DIR__ . '/pos_cashier_helpers.php';
+require_once 'pos_lan_config.php';
+require_once 'pos_security.php';
+$lanCsrfToken = pos_security_ensure_csrf_token();
 require_once 'runtime_context.php';
 require_once 'inventory_suite_layout.php';
 require_once 'shop_skins.php';
@@ -61,6 +75,7 @@ $defaultConfig = [
     "mensajeria_tarifa_km" => 150,
     "mostrar_materias_primas" => false,
     "mostrar_servicios" => true,
+    "comandas_cocina_activas" => false,
     "categorias_ocultas" => [],
     "semana_inicio_dia" => 1,
     "reserva_limpieza_pct" => 0,
@@ -392,7 +407,7 @@ if ($editUserId > 0) {
 } elseif ((int)($_GET['edit_empresa'] ?? 0) > 0 || (int)($_GET['edit_sucursal'] ?? 0) > 0 || (int)($_GET['edit_almacen'] ?? 0) > 0) {
     $activeTab = 'estructura';
 } elseif (!empty($_GET['tab'])) {
-    $allowedTabs = ['shop', 'ticket', 'pantalla', 'finanzas', 'banners', 'estructura', 'usuarios', 'cajeros', 'notificaciones', 'estilo', 'facturacion'];
+    $allowedTabs = ['shop', 'lan', 'ticket', 'pantalla', 'finanzas', 'banners', 'estructura', 'usuarios', 'cajeros', 'notificaciones', 'estilo', 'facturacion'];
     $requestedTab = (string)$_GET['tab'];
     if (in_array($requestedTab, $allowedTabs, true)) {
         $activeTab = $requestedTab;
@@ -403,8 +418,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $formAction = $_POST['form_action'] ?? '';
         $postedTab = (string)($_POST['active_tab'] ?? '');
-        if (in_array($postedTab, ['shop', 'ticket', 'pantalla', 'finanzas', 'estructura', 'usuarios', 'cajeros', 'notificaciones', 'estilo', 'facturacion', 'fiscal'], true)) {
+        if (in_array($postedTab, ['shop', 'lan', 'ticket', 'pantalla', 'finanzas', 'estructura', 'usuarios', 'cajeros', 'notificaciones', 'estilo', 'facturacion', 'fiscal'], true)) {
             $activeTab = $postedTab;
+        }
+
+        if ($formAction === 'save_lan_config') {
+            $activeTab = 'lan';
+            pos_security_require_csrf($_POST);
+            $activarLan = filter_var($_POST['solo_lan'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            $baseLan = trim((string)($_POST['lan_url_base'] ?? ($currentConfig['lan_url_base'] ?? 'https://pos.lan')));
+            $guardadaLan = pos_lan_guardar_config($configFile, $activarLan, $baseLan);
+            $currentConfig = array_merge($defaultConfig, $guardadaLan);
+            $msg = $activarLan
+                ? 'Modo LAN sin internet activado para todas las cajas de este servidor.'
+                : 'Modo LAN desactivado. Se recuperaron los enlaces anteriores guardados.';
         }
 
         if ($formAction === 'save_empresa') {
@@ -595,6 +622,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $newConfig['depreciacion_equipos_pct'] = (float)($_POST['depreciacion_equipos_pct'] ?? 0);
             $newConfig['mostrar_materias_primas'] = isset($_POST['mostrar_materias_primas']);
             $newConfig['mostrar_servicios'] = isset($_POST['mostrar_servicios']);
+            if (isset($_POST['comandas_cocina_present'])) {
+                $newConfig['comandas_cocina_activas'] = isset($_POST['comandas_cocina_activas']);
+            }
             $newConfig['kiosco_solo_stock'] = isset($_POST['kiosco_solo_stock']);
             $newConfig['customer_display_insect'] = in_array($_POST['customer_display_insect'] ?? 'mosca', ['mosca', 'mariposa', 'mariquita'], true)
                 ? $_POST['customer_display_insect'] : 'mosca';
@@ -735,11 +765,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } else {
                 $newConfig['notification_type_settings'] = $currentConfig['notification_type_settings'] ?? $defaultConfig['notification_type_settings'];
             }
-            $encodedConfig = json_encode($newConfig, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+            if (filter_var($newConfig['solo_lan'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+                $newConfig = pos_lan_aplicar_config($newConfig, true, (string)($newConfig['lan_url_base'] ?? 'https://pos.lan'));
+            }
+            $encodedConfig = json_encode(pos_pin_protect_config($newConfig), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
             if ($encodedConfig === false) {
                 throw new RuntimeException('No se pudo serializar la configuración.');
             }
-            if (file_put_contents($configFile, $encodedConfig) === false) {
+            if (file_put_contents($configFile, $encodedConfig, LOCK_EX) === false) {
                 throw new RuntimeException('No se pudo escribir pos.cfg.');
             }
             $savedConfig = json_decode((string)file_get_contents($configFile), true);
@@ -774,8 +807,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $newConfig['factura_vigencia_dias']    = max(1, (int)($_POST['factura_vigencia_dias'] ?? 30));
             $newConfig['factura_pos_auto_registro'] = !empty($_POST['factura_pos_auto_registro']);
             $newConfig['oferta_vigencia_dias']     = max(1, (int)($_POST['oferta_vigencia_dias'] ?? 15));
-            $encoded = json_encode($newConfig, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
-            if ($encoded === false || file_put_contents($configFile, $encoded) === false) {
+            $encoded = json_encode(pos_pin_protect_config($newConfig), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+            if ($encoded === false || file_put_contents($configFile, $encoded, LOCK_EX) === false) {
                 throw new RuntimeException('No se pudo guardar la configuración de facturación.');
             }
             $currentConfig = array_merge($defaultConfig, json_decode(file_get_contents($configFile), true));
@@ -929,20 +962,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Debe completar nombre, PIN y contexto del cajero.');
             }
             poscfg_validate_location($pdo, $empresaId, $sucursalId, $almacenId);
-            if ($cashierId > 0) {
-                $stmt = $pdo->prepare("
-                    UPDATE pos_cashiers
-                    SET nombre = ?, pin = ?, rol = ?, id_empresa = ?, id_sucursal = ?, id_almacen = ?, activo = ?
-                    WHERE id = ?
-                ");
-                $stmt->execute([$nombre, $pin, $rol, $empresaId, $sucursalId, $almacenId, $activo, $cashierId]);
-            } else {
-                $stmt = $pdo->prepare("
-                    INSERT INTO pos_cashiers (nombre, pin, rol, id_empresa, id_sucursal, id_almacen, activo)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                ");
-                $stmt->execute([$nombre, $pin, $rol, $empresaId, $sucursalId, $almacenId, $activo]);
-            }
+            pos_cashier_save($pdo, [
+                'id' => $cashierId, 'nombre' => $nombre, 'pin' => $pin, 'rol' => $rol,
+                'id_empresa' => $empresaId, 'id_sucursal' => $sucursalId,
+                'id_almacen' => $almacenId, 'activo' => $activo,
+            ]);
             $msg = 'Cajero guardado.';
         }
 
@@ -985,9 +1009,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $newConfig['banners'][$i]['imagen'] = 'assets/img/banner_custom_' . $i . '.webp';
                 }
             }
-            $encodedConfig = json_encode($newConfig, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+            $encodedConfig = json_encode(pos_pin_protect_config($newConfig), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
             if ($encodedConfig === false) throw new RuntimeException('No se pudo serializar la configuración.');
-            if (file_put_contents($configFile, $encodedConfig) === false) throw new RuntimeException('No se pudo escribir pos.cfg.');
+            if (file_put_contents($configFile, $encodedConfig, LOCK_EX) === false) throw new RuntimeException('No se pudo escribir pos.cfg.');
             $currentConfig = array_merge($defaultConfig, json_decode((string)file_get_contents($configFile), true));
             $msg = 'Banners guardados correctamente.';
         }
@@ -1388,6 +1412,7 @@ unset($treeCompany);
     </div>
     <div class="sidebar-nav-scroll">
         <a class="sidebar-nav-link" data-tab="shop"          onclick="showCfgTab('shop', this)"><i class="fas fa-store"></i>          <span class="nav-text">🏪 Negocio</span></a>
+        <a class="sidebar-nav-link" data-tab="lan" onclick="showCfgTab('lan', this)"><i class="fas fa-network-wired"></i><span class="nav-text">Servidor LAN</span></a>
         <a class="sidebar-nav-link" data-tab="ticket"        onclick="showCfgTab('ticket', this)"><i class="fas fa-receipt"></i>       <span class="nav-text">🧾 Ticket</span></a>
         <a class="sidebar-nav-link" data-tab="pantalla"      onclick="showCfgTab('pantalla', this)"><i class="fas fa-tv"></i>          <span class="nav-text">🖥️ Pantalla</span></a>
         <a class="sidebar-nav-link" data-tab="finanzas"      onclick="showCfgTab('finanzas', this)"><i class="fas fa-credit-card"></i> <span class="nav-text">💳 Pagos y Redes</span></a>
@@ -1430,8 +1455,13 @@ unset($treeCompany);
         <div class="alert alert-<?php echo $msgType; ?> shadow-sm"><?php echo htmlspecialchars($msg, ENT_QUOTES, 'UTF-8'); ?></div>
     <?php endif; ?>
 
+    <div class="cfg-tab d-none" data-tab-panel="lan">
+        <?php include __DIR__ . '/pos_lan_config_form.php'; ?>
+    </div>
+
     <div class="cfg-tab" data-tab-panel="shop">
         <form method="post">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
             <input type="hidden" name="form_action" value="save_shop_config">
             <input type="hidden" name="marca_sistema_nombre" value="<?php echo htmlspecialchars($currentConfig['marca_sistema_nombre'] ?? 'PalWeb POS Marinero'); ?>">
             <input type="hidden" name="marca_empresa_nombre" value="<?php echo htmlspecialchars($currentConfig['marca_empresa_nombre'] ?? ($currentConfig['tienda_nombre'] ?? 'MI TIENDA')); ?>">
@@ -1508,6 +1538,14 @@ unset($treeCompany);
             <div class="card">
                 <div class="card-header fw-bold text-success">⚙️ Preferencias operativas</div>
                 <div class="card-body row g-3">
+                    <div class="col-12">
+                        <input type="hidden" name="comandas_cocina_present" value="1">
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="comandas_cocina_activas" name="comandas_cocina_activas" value="1" <?php echo !empty($currentConfig['comandas_cocina_activas']) ? 'checked' : ''; ?>>
+                            <label class="form-check-label fw-semibold" for="comandas_cocina_activas">Activar comandas de cocina</label>
+                        </div>
+                        <div class="form-text">Desactivadas por defecto. Al desactivar, el POS, la tienda y las reservas dejan de crear comandas y avisos push de cocina.</div>
+                    </div>
                     <div class="col-md-3"><label class="form-label">Inicio semana</label><input type="number" min="0" max="6" name="semana_inicio_dia" class="form-control" value="<?php echo (int)$currentConfig['semana_inicio_dia']; ?>"></div>
                     <div class="col-md-3"><label class="form-label">Limpieza %</label><input type="number" step="0.01" name="reserva_limpieza_pct" class="form-control" value="<?php echo htmlspecialchars((string)$currentConfig['reserva_limpieza_pct']); ?>"></div>
                     <div class="col-md-3"><label class="form-label">Salario elaborador %</label><input type="number" step="0.01" name="salario_elaborador_pct" class="form-control" value="<?php echo htmlspecialchars((string)$currentConfig['salario_elaborador_pct']); ?>"></div>
@@ -1666,6 +1704,7 @@ unset($treeCompany);
 
     <div class="cfg-tab d-none" data-tab-panel="finanzas">
         <form method="post">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
             <input type="hidden" name="form_action" value="save_shop_config">
             <input type="hidden" name="marca_sistema_nombre" value="<?php echo htmlspecialchars($currentConfig['marca_sistema_nombre'] ?? 'PalWeb POS Marinero'); ?>">
             <input type="hidden" name="marca_empresa_nombre" value="<?php echo htmlspecialchars($currentConfig['marca_empresa_nombre'] ?? ($currentConfig['tienda_nombre'] ?? 'MI TIENDA')); ?>">
@@ -1822,6 +1861,7 @@ unset($treeCompany);
 
     <div class="cfg-tab d-none" data-tab-panel="ticket">
         <form method="post" enctype="multipart/form-data">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
             <input type="hidden" name="form_action" value="save_shop_config">
             <input type="hidden" name="marca_sistema_nombre" value="<?php echo htmlspecialchars($currentConfig['marca_sistema_nombre'] ?? 'PalWeb POS Marinero'); ?>">
             <input type="hidden" name="marca_empresa_nombre" value="<?php echo htmlspecialchars($currentConfig['marca_empresa_nombre'] ?? ($currentConfig['tienda_nombre'] ?? 'MI TIENDA')); ?>">
@@ -2011,6 +2051,7 @@ unset($treeCompany);
 
     <div class="cfg-tab d-none" data-tab-panel="pantalla">
         <form method="post">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
             <input type="hidden" name="form_action" value="save_shop_config">
             <input type="hidden" name="marca_sistema_nombre" value="<?php echo htmlspecialchars($currentConfig['marca_sistema_nombre'] ?? 'PalWeb POS Marinero'); ?>">
             <input type="hidden" name="marca_empresa_nombre" value="<?php echo htmlspecialchars($currentConfig['marca_empresa_nombre'] ?? ($currentConfig['tienda_nombre'] ?? 'MI TIENDA')); ?>">
@@ -2116,6 +2157,7 @@ unset($treeCompany);
                     <div class="card-header fw-bold text-primary">🏢 Empresa</div>
                     <div class="card-body">
                         <form method="post" class="row g-3">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
                             <input type="hidden" name="form_action" value="save_empresa">
                             <input type="hidden" name="empresa_id" value="<?php echo (int)$editEmpresaData['id']; ?>">
                             <div class="col-12">
@@ -2138,6 +2180,7 @@ unset($treeCompany);
                     <div class="card-header fw-bold text-success">🏬 Sucursal</div>
                     <div class="card-body">
                         <form method="post" enctype="multipart/form-data" class="row g-3">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
                             <input type="hidden" name="form_action" value="save_sucursal">
                             <input type="hidden" name="sucursal_id" value="<?php echo (int)$editSucursalData['id']; ?>">
                             <div class="col-12">
@@ -2226,6 +2269,7 @@ unset($treeCompany);
                     <div class="card-header fw-bold text-warning">📦 Almacén</div>
                     <div class="card-body">
                         <form method="post" class="row g-3">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
                             <input type="hidden" name="form_action" value="save_almacen">
                             <input type="hidden" name="almacen_id" value="<?php echo (int)$editAlmacenData['id']; ?>">
                             <div class="col-12">
@@ -2272,6 +2316,7 @@ unset($treeCompany);
                                     <div class="d-flex gap-2 flex-wrap align-self-start">
                                         <a href="pos_config2.php?edit_empresa=<?php echo (int)$empresa['id']; ?>" class="btn btn-sm btn-outline-primary">Editar</a>
                                         <form method="post" class="d-inline">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
                                             <input type="hidden" name="form_action" value="delete_empresa">
                                             <input type="hidden" name="empresa_id" value="<?php echo (int)$empresa['id']; ?>">
                                             <button type="submit" class="btn btn-sm btn-outline-danger" onclick="return confirm('Eliminar esta empresa?')">Eliminar</button>
@@ -2304,6 +2349,7 @@ unset($treeCompany);
                                                     <div class="d-flex gap-2 flex-wrap align-self-start">
                                                         <a href="pos_config2.php?edit_sucursal=<?php echo (int)$sucursal['id']; ?>" class="btn btn-sm btn-outline-success">Editar</a>
                                                         <form method="post" class="d-inline">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
                                                             <input type="hidden" name="form_action" value="delete_sucursal">
                                                             <input type="hidden" name="sucursal_id" value="<?php echo (int)$sucursal['id']; ?>">
                                                             <button type="submit" class="btn btn-sm btn-outline-danger" onclick="return confirm('Eliminar esta sucursal?')">Eliminar</button>
@@ -2324,6 +2370,7 @@ unset($treeCompany);
                                                                     <div class="d-flex gap-2 flex-wrap align-self-start">
                                                                         <a href="pos_config2.php?edit_almacen=<?php echo (int)$almacen['id']; ?>" class="btn btn-sm btn-outline-warning">Editar</a>
                                                                         <form method="post" class="d-inline">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
                                                                             <input type="hidden" name="form_action" value="delete_almacen">
                                                                             <input type="hidden" name="almacen_id" value="<?php echo (int)$almacen['id']; ?>">
                                                                             <button type="submit" class="btn btn-sm btn-outline-danger" onclick="return confirm('Eliminar este almacén?')">Eliminar</button>
@@ -2358,6 +2405,7 @@ unset($treeCompany);
                     <div class="card-body">
                         <p class="small text-muted mb-3">Cada usuario del sistema puede quedar ligado a una empresa, sucursal y almacén. Configure además un PIN maestro por administrador para autorizar devoluciones en su sucursal; el PIN se guarda como hash.</p>
                         <form method="post" class="row g-3">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
                     <input type="hidden" name="form_action" value="save_user">
                     <input type="hidden" name="user_id" value="<?php echo (int)$editUserData['id']; ?>">
                     <div class="col-md-3">
@@ -2554,6 +2602,7 @@ unset($treeCompany);
                                     <td class="text-end">
                                         <a href="pos_config2.php?edit_user=<?php echo (int)$row['user_id']; ?>" class="btn btn-sm btn-outline-primary">Editar</a>
                                         <form method="post" class="d-inline">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
                                             <input type="hidden" name="form_action" value="delete_user">
                                             <input type="hidden" name="user_id" value="<?php echo (int)$row['user_id']; ?>">
                                             <button type="submit" class="btn btn-sm btn-outline-danger" onclick="return confirm('Eliminar usuario del sistema y su contexto POS?')">Eliminar</button>
@@ -2578,10 +2627,11 @@ unset($treeCompany);
                     <div class="card-body">
                         <p class="small text-muted mb-3">Los cajeros del POS trabajan con PIN y contexto propio, sin depender del login del ERP.</p>
                         <form method="post" class="row g-3">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
                     <input type="hidden" name="form_action" value="save_cashier">
                     <input type="hidden" name="cashier_id" value="">
                     <div class="col-md-3"><label class="form-label">Nombre</label><input type="text" class="form-control" name="cashier_nombre" required></div>
-                    <div class="col-md-2"><label class="form-label">PIN</label><input type="text" class="form-control mono" name="cashier_pin" required></div>
+                    <div class="col-md-2"><label class="form-label">PIN</label><input type="password" class="form-control mono" name="cashier_pin" inputmode="numeric" pattern="[0-9]{4,10}" minlength="4" maxlength="10" autocomplete="new-password" required><div class="form-text">De 4 a 10 dígitos. Debe ser único, incluso entre cajeros inactivos.</div></div>
                     <div class="col-md-2">
                         <label class="form-label">Rol</label>
                         <select class="form-select" name="cashier_rol">
@@ -2700,12 +2750,12 @@ unset($treeCompany);
                             <?php foreach ($cashiers as $cashier): ?>
                                 <tr
                                     data-cashier-row="1"
-                                    data-search="<?php echo htmlspecialchars(mb_strtolower(trim(($cashier['nombre'] ?? '') . ' ' . ($cashier['pin'] ?? '') . ' ' . ($cashier['empresa_nombre'] ?? '') . ' ' . ($cashier['sucursal_nombre'] ?? '') . ' ' . ($cashier['almacen_nombre'] ?? ''))), ENT_QUOTES, 'UTF-8'); ?>"
+                                    data-search="<?php echo htmlspecialchars(mb_strtolower(trim(($cashier['nombre'] ?? '') . ' ' . ($cashier['empresa_nombre'] ?? '') . ' ' . ($cashier['sucursal_nombre'] ?? '') . ' ' . ($cashier['almacen_nombre'] ?? ''))), ENT_QUOTES, 'UTF-8'); ?>"
                                     data-role="<?php echo htmlspecialchars($cashier['rol'], ENT_QUOTES, 'UTF-8'); ?>"
                                     data-state="<?php echo !empty($cashier['activo']) ? 'activo' : 'inactivo'; ?>"
                                 >
                                     <td><?php echo htmlspecialchars($cashier['nombre']); ?></td>
-                                    <td class="mono"><?php echo htmlspecialchars($cashier['pin']); ?></td>
+                                    <td class="mono" aria-label="PIN configurado">••••</td>
                                     <td><span class="badge bg-secondary"><?php echo htmlspecialchars($cashier['rol']); ?></span></td>
                                     <td><?php echo htmlspecialchars($cashier['empresa_nombre'] ?? ('Emp ' . $cashier['id_empresa'])); ?></td>
                                     <td><?php echo htmlspecialchars($cashier['sucursal_nombre'] ?? ('Suc ' . $cashier['id_sucursal'])); ?></td>
@@ -2713,6 +2763,7 @@ unset($treeCompany);
                                     <td><?php if (!empty($cashier['activo'])): ?><span class="badge bg-success">Activo</span><?php else: ?><span class="badge bg-danger">Inactivo</span><?php endif; ?></td>
                                     <td class="text-end">
                                         <form method="post" class="d-inline">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
                                             <input type="hidden" name="form_action" value="delete_cashier">
                                             <input type="hidden" name="cashier_id" value="<?php echo (int)$cashier['id']; ?>">
                                             <button type="submit" class="btn btn-sm btn-outline-danger">Eliminar</button>
@@ -2734,6 +2785,7 @@ unset($treeCompany);
             <div class="card-header fw-bold text-warning">Tipos de notificaciones push</div>
             <div class="card-body">
                 <form method="post">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
                     <input type="hidden" name="form_action" value="save_shop_config">
                     <input type="hidden" name="marca_sistema_nombre" value="<?php echo htmlspecialchars($currentConfig['marca_sistema_nombre'] ?? 'PalWeb POS Marinero'); ?>">
                     <input type="hidden" name="marca_empresa_nombre" value="<?php echo htmlspecialchars($currentConfig['marca_empresa_nombre'] ?? ($currentConfig['tienda_nombre'] ?? 'MI TIENDA')); ?>">
@@ -2804,6 +2856,7 @@ unset($treeCompany);
 
     <div class="cfg-tab d-none" data-tab-panel="estilo">
         <form method="post" enctype="multipart/form-data">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
             <input type="hidden" name="form_action" value="save_shop_config">
             <input type="hidden" name="tienda_nombre" value="<?php echo htmlspecialchars($currentConfig['tienda_nombre']); ?>">
             <input type="hidden" name="direccion" value="<?php echo htmlspecialchars($currentConfig['direccion']); ?>">
@@ -3016,6 +3069,7 @@ unset($treeCompany);
     <!-- ═══════════════════════════════════════════════════════════ -->
     <div class="cfg-tab d-none" data-tab-panel="facturacion">
         <form method="post">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
             <input type="hidden" name="form_action" value="save_factura_config">
             <input type="hidden" name="active_tab"  value="facturacion">
             <div class="card mb-3">
@@ -3075,6 +3129,7 @@ unset($treeCompany);
     <!-- ═══════════════════════════════════════════════════════════ -->
     <div class="cfg-tab d-none" data-tab-panel="banners">
         <form method="post" enctype="multipart/form-data">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
             <input type="hidden" name="form_action" value="save_banners">
             <div class="card">
                 <div class="card-header fw-bold text-primary">
@@ -3210,6 +3265,7 @@ unset($treeCompany);
     <!-- ═══════════════════════════════════════════════════════════ -->
     <div class="cfg-tab d-none" data-tab-panel="fiscal">
         <form method="post">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($lanCsrfToken, ENT_QUOTES, 'UTF-8'); ?>">
             <input type="hidden" name="form_action" value="save_fiscal_regime">
             <input type="hidden" name="active_tab" value="fiscal">
             <div class="card mb-4">
@@ -3726,6 +3782,12 @@ function submitShopImageRebuild() {
     const form = document.createElement('form');
     form.method = 'post';
     form.style.display = 'none';
+
+    const csrf = document.createElement('input');
+    csrf.type = 'hidden';
+    csrf.name = 'csrf_token';
+    csrf.value = document.querySelector('input[name="csrf_token"]')?.value || '';
+    form.appendChild(csrf);
 
     const action = document.createElement('input');
     action.type = 'hidden';

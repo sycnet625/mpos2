@@ -2,6 +2,7 @@
 const API='pos_bot_api.php';
 let lastBridgeState=null;
 let promoChats=[];
+let myGroupChats=[];
 let promoProducts=[];
 let promoBannerImages=[];
 let promoTemplates=[];
@@ -30,8 +31,9 @@ function fmtDt(v){
 function campaignLastOkHtml(r){
   const at=String(r.last_success_at||'').trim();
   if(!at) return '<span class="text-muted small">Sin ejecución buena</span>';
+  if(r.last_success_verification!=='server_ack') return `<div class="small">${fmtDt(at)}</div><div class="text-warning small">Resultado anterior sin confirmación del servidor</div>`;
   const summary=String(r.last_success_summary||'').trim();
-  return `<div class="small">${fmtDt(at)}</div>${summary?`<div class="text-muted small">${esc(summary)}</div>`:''}`;
+  return `<div class="small">${fmtDt(at)}</div><div class="text-muted small">Recibido por el servidor de WhatsApp; entrega al grupo no verificada</div>${summary?`<div class="text-muted small">${esc(summary)}</div>`:''}`;
 }
 function campaignLastErrorHtml(r){
   const at=String(r.last_error_at||'').trim();
@@ -428,6 +430,7 @@ async function loadBridgeStatus(){
   const d = await g(API+'?action=bridge_status');
   if(d.status!=='success' || !d.bridge){s.textContent='Estado: sin datos del bridge';if(ledDot){ledDot.style.background='#64748b';ledDot.style.boxShadow='0 0 0 4px rgba(100,116,139,.2)';}if(ledText){ledText.textContent='Sin datos';ledText.style.color='#334155';}if(ownerName)ownerName.textContent='Sin datos';if(ownerPhone)ownerPhone.textContent='-';if(ownerJid)ownerJid.textContent='-';if(ownerPlatform)ownerPlatform.textContent='-';return;}
   lastBridgeState=d.bridge;
+  if(document.getElementById('qrModal')?.classList.contains('show')) renderBridgeQr();
   const st = String(d.bridge.state||'unknown');
   const map = {
     starting: {txt:'iniciando servicio...', color:'#64748b'},
@@ -456,22 +459,26 @@ async function loadBridgeStatus(){
   if(ownerPlatform) ownerPlatform.textContent = String(d.bridge.owner_platform||'-');
 }
 async function showBridgeQr(){
-  if(!lastBridgeState){
-    await loadBridgeStatus();
-  }
+  await loadBridgeStatus();
+  renderBridgeQr();
+  const m=bootstrap.Modal.getOrCreateInstance(document.getElementById('qrModal'));
+  m.show();
+}
+function renderBridgeQr(){
   const b=lastBridgeState||{};
-  const qr=String(b.qr||'').trim();
+  const qr=b.state==='qr_required' ? String(b.qr||'').trim() : '';
   const c=document.getElementById('qrCanvas');
   const h=document.getElementById('qrHelp');
+  if(c.dataset.qr === qr && c.dataset.state === String(b.state||'')) return;
+  c.dataset.qr=qr;
+  c.dataset.state=String(b.state||'');
   c.innerHTML='';
   if(qr){
     new QRCode(c,{text:qr,width:260,height:260,correctLevel:QRCode.CorrectLevel.M});
     h.textContent='Escanea este QR desde WhatsApp > Dispositivos vinculados.';
   }else{
-    h.textContent='No hay QR disponible ahora. Si ya está conectado, no hace falta escanear. Si no, reinicia el bridge.';
+    h.textContent=b.state==='authenticated' ? 'Sesión autenticada, esperando conexión.' : (b.state==='ready' ? 'WhatsApp conectado.' : 'No hay QR disponible ahora. Espera a que el servicio genere uno.');
   }
-  const m=new bootstrap.Modal(document.getElementById('qrModal'));
-  m.show();
 }
 async function restartBridge(){
   const d=await p(API+'?action=bridge_restart',{});
@@ -522,16 +529,14 @@ function renderPromoChats(){
   if(!promoChats.length){
     const hasFilter=promoChatsSearchTerm.trim().length>0;
     w.innerHTML=`<div class="text-muted small">${hasFilter?'No hay destinos que coincidan con el filtro.': 'Sin chats detectados aún. Verifica estado listo y refresca.'}</div>`;
-    renderMyGroupOptions();
     return;
   }
   w.innerHTML=promoChats.map((c,i)=>`<label class="d-flex align-items-center gap-2 py-1 border-bottom small">
       <input type="checkbox" class="form-check-input promo-chat" data-id="${esc(c.id)}" data-idx="${i}" data-group="${Number(c.is_group||0)}" ${selectedIds.has(String(c.id||''))?'checked':''}>
-      <span class="badge ${c.is_group?'bg-primary':'bg-secondary'}">${c.is_group?'Grupo':'Chat'}</span>
+      ${groupRoleBadge(c)}
       <span>${esc(c.name||c.id)}</span>
       <span class="text-muted ms-auto">${esc(c.id)}</span>
     </label>`).join('');
-  renderMyGroupOptions();
   updatePromoSelectionSummary();
 }
 async function loadPromoChats(){
@@ -541,6 +546,18 @@ async function loadPromoChats(){
   if(d.status!=='success'){a('danger',d.msg||'No se pudieron cargar chats');return;}
   promoChats=Array.isArray(d.rows)?d.rows:[];
   renderPromoChats();
+}
+
+async function loadMyGroupChats(){
+  const wrap=document.getElementById('myGroupWrap');
+  try{
+    const data=await g(API+'?action=promo_chats');
+    if(data.status!=='success') throw new Error(data.msg||'No se pudieron cargar los grupos.');
+    myGroupChats=Array.isArray(data.rows)?data.rows:[];
+    renderMyGroupOptions();
+  }catch(e){
+    if(wrap) wrap.innerHTML=`<div class="text-danger small" role="alert">${esc(e.message||'No se pudieron cargar los grupos.')} <button type="button" class="btn btn-sm btn-outline-secondary" onclick="loadMyGroupChats()">Reintentar</button></div>`;
+  }
 }
 
 async function loadPromoGroupLists(){
@@ -670,10 +687,16 @@ function clearPromoGroupListEditing(){
   if(input) input.value='';
 }
 
+function groupRoleBadge(chat){
+  if(!chat.is_group) return '<span class="badge bg-secondary">Chat</span>';
+  if(chat.is_admin===true) return '<span class="badge bg-success">Administrador</span>';
+  if(chat.is_admin===false && chat.admins_only===true) return '<span class="badge bg-warning text-dark">Sin permiso para publicar</span>';
+  return '<span class="badge bg-primary">Grupo</span>';
+}
 function renderMyGroupOptions(){
   const w=document.getElementById('myGroupWrap');
   if(!w) return;
-  const groups=promoChats.filter(c=>Number(c.is_group||0)===1);
+  const groups=myGroupChats.filter(c=>Number(c.is_group||0)===1);
   if(!groups.length){
     w.innerHTML='<div class="text-muted small">Sin grupos detectados aún. Conecta WhatsApp Web y refresca.</div>';
     return;
@@ -681,7 +704,7 @@ function renderMyGroupOptions(){
   const selected=document.querySelector('input[name="my_group_chat"]:checked')?.value||'';
   w.innerHTML=groups.map(c=>`<label class="d-flex align-items-center gap-2 py-1 border-bottom small">
       <input type="radio" name="my_group_chat" class="form-check-input" value="${esc(c.id)}" ${selected===String(c.id)?'checked':''}>
-      <span class="badge bg-primary">Grupo</span>
+      ${groupRoleBadge(c)}
       <span>${esc(c.name||c.id)}</span>
       <span class="text-muted ms-auto">${esc(c.id)}</span>
     </label>`).join('');
@@ -689,7 +712,64 @@ function renderMyGroupOptions(){
 function selectedMyGroup(){
   const id=document.querySelector('input[name="my_group_chat"]:checked')?.value||'';
   if(!id) return null;
-  return promoChats.find(c=>String(c.id)===String(id))||null;
+  return myGroupChats.find(c=>String(c.id)===String(id))||null;
+}
+async function previewMyGroupPrices(){
+    const button=document.getElementById('myGroupPricesButton');
+    const feedback=document.getElementById('myGroupPricesFeedback');
+    const send=document.getElementById('myGroupPricesSend');
+    const report=(type,message)=>{
+        feedback.className='mt-2 alert alert-'+type;
+        feedback.textContent=message;
+    };
+    if(button.disabled) return;
+    const target=selectedMyGroup();
+    if(!target){
+        report('warning','Selecciona un grupo para enviar la lista.');
+        document.getElementById('myGroupWrap').focus();
+        return;
+    }
+    const url=API+'?action=promo_my_group_prices';
+    button.disabled=true;
+    report('info','Consultando existencias y precios...');
+    try{
+        const data=await g(url+'&group_id='+encodeURIComponent(target.id));
+        if(data.status!=='success') throw new Error(data.msg||'No se pudo preparar la lista.');
+        if(selectedMyGroup()?.id!==data.group.id) throw new Error('El grupo cambió. Vuelve a abrir la lista.');
+        const name=data.group.name||data.group.id;
+        const messages=n=>n===1?'1 mensaje':n+' mensajes';
+        const products=data.count===1?'1 producto':data.count+' productos';
+        document.getElementById('myGroupPricesSummary').textContent=
+            name+' · '+products+' · '+messages(data.lists.length);
+        document.getElementById('myGroupPricesPreview').innerHTML=data.lists.map(list=>
+            `<div class="border rounded p-2 mb-2"><strong>${esc(list.category)}</strong><pre class="mt-1 mb-0">${esc(list.table)}</pre></div>`
+        ).join('');
+        const modal=bootstrap.Modal.getOrCreateInstance(document.getElementById('myGroupPricesModal'));
+        send.disabled=false;
+        send.onclick=async()=>{
+            if(send.disabled) return;
+            send.disabled=true;
+            button.disabled=true;
+            modal.hide();
+            report('info','Preparando el envío a '+name+'...');
+            try{
+                const result=await p(url,{group_id:data.group.id,version:data.version});
+                if(result.status!=='success') throw new Error(result.msg||'No se pudo encolar la lista.');
+                report('success',messages(result.messages)+' en cola para '+name+'.');
+            }catch(e){
+                report('danger',e.message||'Comprueba el grupo antes de reenviar.');
+            }finally{
+                button.disabled=false;
+            }
+        };
+        feedback.className='mt-2';
+        feedback.textContent='';
+        modal.show();
+    }catch(e){
+        report('danger',e.message||'No se pudo preparar la lista.');
+    }finally{
+        button.disabled=false;
+    }
 }
 function renderMyGroupPreview(payload, groupName){
   const box=document.getElementById('myGroupPreview');
@@ -713,7 +793,7 @@ async function loadMyGroupPreview(){
     return;
   }
   box.innerHTML='Cargando vista previa...';
-  const d=await g(API+'?action=promo_my_group_payload');
+  const d=await g(API+'?action=promo_my_group_payload&include_reservables='+(document.getElementById('myGroupIncludeReservables').checked?'1':'0'));
   if(d.status!=='success'){
     box.innerHTML='No se pudo generar la vista previa.';
     a('danger',d.msg||'No se pudo cargar Mi grupo');
@@ -860,7 +940,11 @@ function daysToText(days){
 function targetsToText(targets){
   const arr=Array.isArray(targets)?targets:[];
   if(!arr.length) return '-';
-  return arr.map(t=>String(t.name||t.id||'')).filter(Boolean).join(' | ');
+  return arr.map(t=>{
+    const id=String(t.id||'');
+    const name=String(t.name||id);
+    return id.endsWith('@g.us') ? name+' (…'+id.split('@')[0].slice(-4)+')' : name;
+  }).filter(Boolean).join(' | ');
 }
 function selectAllPromoChats(v){
   if (__promoGroupsOnlyMode) {
@@ -1079,19 +1163,33 @@ async function createPromoCampaign(){
   }
 }
 async function createMyGroupCampaign(){
+  const button=document.getElementById('myGroupScheduleButton');
+  const feedback=document.getElementById('myGroupScheduleFeedback');
+  if(button.disabled) return;
+  const originalButton=button.innerHTML;
+  const report=(type,message)=>{
+    feedback.className='mt-2 alert alert-'+type;
+    feedback.textContent=message;
+  };
+  button.disabled=true;
+  button.innerHTML='<span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Programando...';
+  report('info','Preparando la publicación diaria...');
   try{
     clearValidationMarks();
     const target=selectedMyGroup();
     const scheduleTime=(myGroupScheduleTime.value||'').trim();
     const campaignGroup=(myGroupCampaignGroup.value||'').trim()||'Mi grupo';
-    if(!target){a('danger','Selecciona un grupo',{focusEl:document.getElementById('myGroupWrap')});return;}
-    if(!scheduleTime){a('danger','Selecciona la hora diaria',{focusEl:myGroupScheduleTime});return;}
-    const payload=await g(API+'?action=promo_my_group_payload');
-    if(payload.status!=='success'){a('danger',payload.msg||'No se pudo preparar Mi grupo');return;}
+    if(!target){report('danger','Selecciona un grupo.');a('danger','Selecciona un grupo',{focusEl:document.getElementById('myGroupWrap')});return;}
+    if(!scheduleTime){report('danger','Selecciona la hora diaria.');a('danger','Selecciona la hora diaria',{focusEl:myGroupScheduleTime});return;}
+    const payload=await g(API+'?action=promo_my_group_payload&include_reservables='+(document.getElementById('myGroupIncludeReservables').checked?'1':'0'));
+    if(payload.status!=='success') throw new Error(payload.msg||'No se pudo preparar Mi grupo');
     const products=Array.isArray(payload.products)?payload.products:[];
-    if(!products.length){a('danger','No hay productos con existencias disponibles');return;}
+    if(!products.length) throw new Error('No hay productos con existencias disponibles');
+    report('info','Guardando la programación...');
     const d=await p(API+'?action=promo_create',{
       campaign_name:'Mi grupo diario',
+      my_group_mode:true,
+      include_reservables:document.getElementById('myGroupIncludeReservables').checked,
       campaign_group:campaignGroup,
       text:'',
       outro_text:String(payload.outro_text||'').trim(),
@@ -1105,12 +1203,18 @@ async function createMyGroupCampaign(){
     });
     if(d.status==='success'){
       clearValidationMarks();
-      renderMyGroupPreview(payload, target.name||target.id);
+      report('success','Publicación diaria programada para las '+scheduleTime+' (hora de Cuba).');
       a('success','Mi grupo programado: '+(d.id||''));
-      loadPromoList();
-    } else a('danger',d.msg||'Error al crear Mi grupo');
+      try { renderMyGroupPreview(payload, target.name||target.id); } catch(e) { console.error(e); }
+      loadPromoList().catch(console.error);
+    } else throw new Error(d.msg||'Error al crear Mi grupo');
   }catch(e){
-    a('danger','No se pudo programar Mi grupo: '+(e?.message||'error inesperado'));
+    const message='No se pudo programar Mi grupo: '+(e?.message||'error inesperado');
+    report('danger',message);
+    a('danger',message);
+  }finally{
+    button.disabled=false;
+    button.innerHTML=originalButton;
   }
 }
 async function loadPromoList(){
@@ -1172,41 +1276,118 @@ async function forceCampaignNow(id){
   const d=await p(API+'?action=promo_force_now',{id});
   if(d.status==='success'){a('success','Campaña enviada a cola para ejecutar ahora');loadPromoList();} else a('danger',d.msg||'No se pudo forzar');
 }
+async function changeCampaignGroup(id){
+  const row=promoCampaigns.find(x=>x.id===id);
+  if(!row) return;
+  const data=await g(API+'?action=promo_chats');
+  if(data.status!=='success') return a('danger',data.msg||'No se pudieron cargar los grupos');
+  const dialog=document.createElement('dialog');
+  dialog.className='border-0 rounded shadow p-4';
+  dialog.style.maxWidth='min(95vw, 540px)';
+  dialog.innerHTML='<h5>Cambiar grupo de WhatsApp</h5><p></p><label class="w-100">Nuevo destino<select class="form-select my-2"></select></label><button class="btn btn-secondary">Cancelar</button> <button class="btn btn-primary">Guardar destino</button>';
+  dialog.querySelector('p').textContent=row.name+' → '+targetsToText(row.targets);
+  const select=dialog.querySelector('select');
+  select.add(new Option('Selecciona un grupo',''));
+  for(const c of data.rows.filter(c=>c.is_group && c.id!==row.targets[0].id)){
+    const denied=c.admins_only && c.is_admin===false;
+    const option=new Option(targetsToText([c])+(denied?' · Sin permiso':c.is_admin?' · Administrador':''),c.id);
+    option.disabled=!!denied;
+    select.add(option);
+  }
+  const [cancel,save]=dialog.querySelectorAll('button');
+  cancel.onclick=()=>dialog.close();
+  save.disabled=true;
+  select.onchange=()=>save.disabled=!select.value;
+  save.onclick=async ()=>{
+    save.disabled=true;
+    try{
+      const result=await p(API+'?action=promo_update',{id,destination_group_id:select.value});
+      if(result.status!=='success') throw new Error(result.msg||'No se pudo cambiar el destino');
+      a('success','Destino actualizado');
+      loadPromoList();
+    }catch(e){a('danger',e.message);}
+    finally{dialog.close();}
+  };
+  dialog.onclose=()=>dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+}
+async function toggleCampaignReservables(id,include){
+  try{
+    const d=await p(API+'?action=promo_update',{id,include_reservables:include});
+    if(d.status!=='success') throw new Error(d.msg||'No se pudo actualizar');
+    a('success',include?'Productos reservables incluidos':'Productos reservables excluidos');
+    loadPromoList();
+    return true;
+  }catch(e){a('danger',e.message);return false;}
+}
 async function editScheduledCampaign(id){
   const row=promoCampaigns.find(x=>String(x.id)===String(id));
   if(!row){a('danger','Campaña no encontrada');return;}
-  const name=prompt('Nombre de campaña:',row.name||'');
-  if(name===null) return;
-  const group=prompt('Grupo de campaña:',row.campaign_group||'General');
-  if(group===null) return;
-  const time=prompt('Hora (HH:MM) zona Cuba (America/Havana):',row.schedule_time||'09:00');
-  if(time===null) return;
-  const daysCurrent=Array.isArray(row.schedule_days)?row.schedule_days.join(','):'1,2,3,4,5';
-  const daysRaw=prompt('Días (0..6 separados por coma). 0=Dom,1=Lun,...,6=Sab',daysCurrent);
-  if(daysRaw===null) return;
-  const days=String(daysRaw).split(',').map(x=>parseInt(String(x).trim(),10)).filter(x=>!Number.isNaN(x) && x>=0 && x<=6);
-  if(!days.length){a('danger','Debes indicar al menos un día válido (0..6)');return;}
-
-  const d=await p(API+'?action=promo_update',{
-    id,
-    name:String(name).trim(),
-    campaign_group:String(group).trim()||'General',
-    schedule_enabled:1,
-    schedule_time:String(time).trim(),
-    schedule_days:days,
-    status:'scheduled'
-  });
-  if(d.status==='success'){a('success','Campaña actualizada');loadPromoList();} else a('danger',d.msg||'No se pudo actualizar');
+  if(!['scheduled','paused'].includes(row.status)){
+    a('danger','Espera a que termine el envío antes de editar la campaña.');
+    return;
+  }
+  const dialog=document.createElement('dialog');
+  dialog.className='border-0 rounded shadow p-4';
+  dialog.style.width='min(95vw, 540px)';
+  dialog.innerHTML=`<form>
+    <h5>Editar campaña programada</h5>
+    <label class="d-block mb-2">Nombre<input name="name" class="form-control" required maxlength="120"></label>
+    <label class="d-block mb-2">Categoría de campaña<input name="campaign_group" class="form-control" maxlength="80"></label>
+    <label class="d-block mb-2">Hora diaria (Cuba)<input name="schedule_time" type="time" class="form-control" required></label>
+    <fieldset class="mb-3"><legend class="fs-6">Días de publicación</legend>
+      ${['Dom','Lun','Mar','Mié','Jue','Vie','Sáb'].map((day,index)=>`<label class="me-2"><input name="days" type="checkbox" value="${index}"> ${day}</label>`).join('')}
+    </fieldset>
+    ${row.my_group_mode?`<label class="form-check mb-3"><input name="include_reservables" type="checkbox" class="form-check-input"><span class="form-check-label">Publicar productos reservables</span></label><p class="small text-muted">Al desmarcar esta opción se excluyen sus fichas y el listado de reservables del texto final.</p>`:''}
+    <div class="edit-feedback mb-2" role="status" aria-live="polite"></div>
+    <button type="button" class="btn btn-secondary">Cancelar</button>
+    <button type="submit" class="btn btn-primary">Guardar cambios</button>
+  </form>`;
+  const form=dialog.querySelector('form');
+  for(const key of ['name','campaign_group','schedule_time']) form.elements[key].value=row[key]||'';
+  for(const box of form.querySelectorAll('[name="days"]')) box.checked=(row.schedule_days||[]).map(Number).includes(Number(box.value));
+  if(row.my_group_mode) form.elements.include_reservables.checked=row.include_reservables!==false;
+  dialog.querySelector('[type="button"]').onclick=()=>dialog.close();
+  dialog.onclose=()=>dialog.remove();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const feedback=dialog.querySelector('.edit-feedback');
+    const days=Array.from(form.querySelectorAll('[name="days"]:checked'),x=>Number(x.value));
+    if(!days.length){feedback.className='edit-feedback text-danger mb-2';feedback.textContent='Selecciona al menos un día.';return;}
+    const save=form.querySelector('[type="submit"]');
+    save.disabled=true;
+    save.textContent='Guardando...';
+    feedback.className='edit-feedback mb-2';
+    feedback.textContent='Actualizando la campaña...';
+    const body={id,name:form.elements.name.value.trim(),campaign_group:form.elements.campaign_group.value.trim()||'General',schedule_time:form.elements.schedule_time.value,schedule_days:days};
+    if(row.my_group_mode) body.include_reservables=form.elements.include_reservables.checked;
+    try{
+      const d=await p(API+'?action=promo_update',body);
+      if(d.status!=='success') throw new Error(d.msg||'No se pudo actualizar');
+      dialog.close();
+      a('success','Campaña actualizada');
+      loadPromoList().catch(console.error);
+    }catch(e){
+      feedback.className='edit-feedback text-danger mb-2';
+      feedback.textContent=e.message||'No se pudo actualizar';
+    }finally{
+      save.disabled=false;
+      save.textContent='Guardar cambios';
+    }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
 }
 function renderCampaignLogsModal(job){
   const summary=document.getElementById('campaignLogsSummary');
   const rowsEl=document.getElementById('campaignLogsRows');
   const logs=Array.isArray(job.log)?job.log:[];
-  const ok=logs.filter(x=>x && x.ok===true).length;
+  const ok=logs.filter(x=>x && x.ok===true && x.verification==='server_ack').length;
   const fail=logs.filter(x=>x && x.ok===false).length;
-  const sent=logs.reduce((acc,x)=>acc + Number((x&&x.messages_sent)||0),0);
+  const sent=logs.reduce((acc,x)=>acc + (x&&x.verification==='server_ack'?Number(x.messages_sent||0):0),0);
   const targets=(Array.isArray(job.targets)?job.targets:[]).map(t=>String(t.name||t.id||'')).join(' | ');
-  summary.textContent=`Campaña: ${job.name||job.id||'-'} | Grupo: ${job.campaign_group||'General'} | Estado: ${job.status||'-'} | Mensajes enviados: ${sent} | OK: ${ok} | Fallos: ${fail} | Último OK: ${job.last_success_at||'-'} | Último error: ${job.last_error_at||'-'} | Destinos: ${targets||'-'}`;
+  summary.textContent=`Campaña: ${job.name||job.id||'-'} | Grupo: ${job.campaign_group||'General'} | Estado: ${job.status||'-'} | Mensajes aceptados: ${sent} | Destinos aceptados: ${ok} | Fallos: ${fail} | Último error: ${job.last_error_at||'-'} | Destinos: ${targets||'-'}. La entrega al grupo no está verificada.`;
   if(!logs.length){
     rowsEl.innerHTML='<tr><td colspan="5" class="text-center text-muted p-3">Sin logs aún</td></tr>';
     return;
@@ -1215,7 +1396,7 @@ function renderCampaignLogsModal(job){
     <td class="small">${esc(l.at||'-')}</td>
     <td class="small">${esc(l.target_name||l.target_id||'-')}</td>
     <td class="small">${Number(l.messages_sent||0)}</td>
-    <td>${l.ok===true?'<span class="badge bg-success">OK</span>':'<span class="badge bg-danger">Fallo</span>'}</td>
+    <td>${l.type==='forced_start'?'<span class="badge bg-secondary">Inicio manual</span>':(l.ok===true?(l.verification==='server_ack'?'<span class="badge bg-info text-dark">Confirmado por servidor</span>':'<span class="badge bg-warning text-dark">Sin verificar</span>'):'<span class="badge bg-danger">Fallo</span>')}</td>
     <td class="small text-danger">${esc(l.error||'')}${l.error_verbose?`<details class="mt-1"><summary>verbose</summary><div class="text-muted">${escPre(l.error_verbose||'')}</div></details>`:''}</td>
   </tr>`).join('');
 }
@@ -1281,12 +1462,16 @@ function renderProgrammingTab(){
         <thead class="table-light"><tr><th>Campaña</th><th>Hora</th><th>Días</th><th>Estado</th><th>Destinos</th><th>Chats/Grupos</th><th>Acciones</th></tr></thead>
         <tbody>
           ${groups[g].map(r=>`<tr>
-            <td class="small">${esc(r.name||r.id||'-')}</td>
+            <td class="small">${esc(r.name||r.id||'-')}
+              ${r.my_group_mode && ['scheduled','paused'].includes(r.status) ? `<label class="d-block mt-1"><input type="checkbox" data-campaign="${esc(r.id)}" ${r.include_reservables!==false?'checked':''} onchange="this.disabled=true;toggleCampaignReservables(this.dataset.campaign,this.checked).then(ok=>{this.disabled=false;if(!ok)this.checked=!this.checked})"> Publicar reservables</label>` : ''}
+            </td>
             <td class="small">${esc(r.schedule_time||'-')}</td>
             <td class="small">${esc(daysToText(r.schedule_days||[]))}</td>
             <td><span class="badge ${r.status==='scheduled'?'bg-info text-dark':(r.status==='running'?'bg-warning text-dark':(r.status==='done'?'bg-success':(r.status==='error'?'bg-danger':(r.status==='paused'?'bg-secondary':(r.status==='waiting'?'bg-secondary':'bg-secondary')))))}">${esc(r.status||'-')}</span></td>
             <td class="small">${Array.isArray(r.targets)?r.targets.length:0}</td>
-            <td class="small text-muted">${esc(targetsToText(r.targets||[]))}</td>
+            <td class="small text-muted">${esc(targetsToText(r.targets||[]))}
+              ${r.targets?.length===1 && r.targets[0].id?.endsWith('@g.us') && ['scheduled','paused'].includes(r.status) ? `<button type="button" class="btn btn-sm btn-link" data-campaign="${esc(r.id)}" onclick="changeCampaignGroup(this.dataset.campaign)">Cambiar grupo</button>` : ''}
+            </td>
 	            <td class="small">
 	              <div class="d-flex gap-1">
 	                <button class="btn btn-sm btn-outline-success" type="button" title="Enviar ahora" onclick="forceCampaignNow('${esc(r.id||'')}')"><i class="fas fa-bolt"></i></button>
@@ -1303,7 +1488,7 @@ function renderProgrammingTab(){
     </div>
   </div>`).join('');
 }
-async function loadAll(){try{await Promise.all([loadCfg(),loadStats(),loadMsgs(),loadOrders(),loadBotClientActivity(),loadConversations(),loadBridgeStatus(),loadPromoList(),loadPromoChats(),loadPromoTemplates(),loadPromoGroupLists()])}catch(e){a('danger',e.message||'error')}}
+async function loadAll(){try{await Promise.all([loadCfg(),loadStats(),loadMsgs(),loadOrders(),loadBotClientActivity(),loadConversations(),loadBridgeStatus(),loadPromoList(),loadPromoChats(),loadMyGroupChats(),loadPromoTemplates(),loadPromoGroupLists()])}catch(e){a('danger',e.message||'error')}}
 function openWhatsAppWeb(){
   const w = window.open('https://web.whatsapp.com/','_blank','noopener,noreferrer');
   const s = document.getElementById('waWebStatus');
@@ -1340,9 +1525,10 @@ document.getElementById('promoChatsFilter')?.addEventListener('input',ev=>{
   if(promoChatsSearchTimer) clearTimeout(promoChatsSearchTimer);
   promoChatsSearchTimer=setTimeout(()=>loadPromoChats(promoChatsSearchTerm),220);
 });
+document.getElementById('tab-mi-grupo-btn')?.addEventListener('shown.bs.tab',loadMyGroupChats);
 document.addEventListener('change',ev=>{
   if(ev.target && ev.target.matches('input[name="my_group_chat"]')) loadMyGroupPreview();
 });
 loadAll();
-setInterval(()=>{loadStats();loadMsgs();loadOrders();loadBotClientActivity();loadConversations();loadBridgeStatus();loadPromoList();loadPromoChats();loadPromoTemplates();loadPromoGroupLists()},12000);
+setInterval(()=>{loadStats();loadMsgs();loadOrders();loadBotClientActivity();loadConversations();loadBridgeStatus();loadPromoList();loadPromoChats();loadMyGroupChats();loadPromoTemplates();loadPromoGroupLists()},12000);
 </script>

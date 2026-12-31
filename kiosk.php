@@ -7,7 +7,7 @@ require_once 'config_loader.php';
 <html lang="es">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Kiosco de Pedidos | <?php echo $config['nombre_empresa'] ?? 'PalWeb'; ?></title>
     <link href="assets/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/all.min.css">
@@ -18,7 +18,8 @@ require_once 'config_loader.php';
         body { 
             background-color: var(--odoo-light); 
             font-family: 'Inter', 'Segoe UI', sans-serif; 
-            height: 100vh; 
+            height: 100vh;
+            height: 100dvh;
             overflow: hidden; 
             user-select: none;
         }
@@ -29,7 +30,7 @@ require_once 'config_loader.php';
         ::-webkit-scrollbar-thumb { background: #ccc; border-radius: 10px; border: 3px solid #f1f1f1; }
         ::-webkit-scrollbar-thumb:hover { background: #888; }
 
-        .kiosk-container { display: flex; height: 100vh; }
+        .kiosk-container { display: flex; height: 100%; min-height: 0; }
         
         /* Sidebar mejorado */
         .sidebar { 
@@ -65,8 +66,9 @@ require_once 'config_loader.php';
         .cat-item span { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; line-height: 1.1; }
         .cat-item.active { background: var(--odoo-purple) !important; color: white !important; border-color: var(--odoo-purple); box-shadow: 0 8px 15px rgba(113, 75, 103, 0.2); transform: translateY(-2px); }
 
-        .main-content { flex-grow: 1; display: flex; flex-direction: column; background: #f4f6f9; min-width: 0; }
+        .main-content { flex: 1; display: flex; flex-direction: column; background: #f4f6f9; min-width: 0; min-height: 0; }
         .kiosk-header { 
+            flex-shrink: 0;
             background: white; 
             padding: 20px 35px; 
             display: flex; 
@@ -78,12 +80,15 @@ require_once 'config_loader.php';
 
         /* Grid de Productos - NO ACHICAR IMAGENES */
         .product-grid { 
-            flex-grow: 1; 
+            flex: 1;
+            min-height: 0;
+            min-width: 0;
             overflow-y: auto; 
             padding: 30px;
             display: grid;
             grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); /* Tamaño fijo mínimo */
             gap: 30px;
+            grid-auto-rows: max-content;
             align-content: start;
         }
 
@@ -131,8 +136,10 @@ require_once 'config_loader.php';
         .product-card.in-cart .qty-badge { opacity: 1; transform: scale(1); }
 
         .kiosk-footer {
+            flex-shrink: 0;
             background: white;
             padding: 20px 50px;
+            padding-bottom: max(20px, env(safe-area-inset-bottom));
             display: flex;
             justify-content: space-between;
             align-items: center;
@@ -155,6 +162,65 @@ require_once 'config_loader.php';
 
         .modal-odoo { border-radius: 30px; border: none; overflow: hidden; box-shadow: 0 25px 50px rgba(0,0,0,0.2); }
         .modal-odoo .modal-header { background: var(--odoo-purple); color: white; padding: 25px; border: none; }
+
+        /* El catálogo se desplaza dentro del espacio disponible; el pedido queda visible. */
+        @media (max-width: 767.98px) {
+            .kiosk-container {
+                flex-direction: column;
+                padding-top: env(safe-area-inset-top);
+                padding-left: env(safe-area-inset-left);
+                padding-right: env(safe-area-inset-right);
+            }
+            .sidebar {
+                width: 100%;
+                flex-direction: row;
+                gap: 8px;
+                padding: 8px 12px;
+                overflow-x: auto;
+                overflow-y: hidden;
+                border-right: 0;
+                border-bottom: 1px solid #ddd;
+            }
+            .cat-item { flex: 0 0 80px; min-height: 64px; margin-bottom: 0; padding: 6px; border-radius: 12px; }
+            .cat-item .cat-emoji { font-size: 1.5rem; margin-bottom: 3px; }
+            .cat-item span { overflow-wrap: anywhere; }
+            .kiosk-header { padding: 10px 12px; gap: 12px; }
+            .kiosk-header > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+            .kiosk-header h3 { font-size: 1rem; letter-spacing: 1px !important; }
+            .kiosk-header small { font-size: 0.65rem; }
+            .kiosk-header > div:last-child { flex-shrink: 0; gap: 6px !important; }
+            #kioskTime { font-size: 1rem !important; }
+            .product-grid { padding: 12px; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .product-card { height: auto; min-width: 0; border-radius: 16px; }
+            .product-img-wrapper { height: auto; aspect-ratio: 1; }
+            .product-info { padding: 10px; }
+            .product-name { font-size: 0.95rem; white-space: normal; overflow-wrap: anywhere; }
+            .product-price { font-size: 1.1rem; }
+            .qty-badge { width: 32px; height: 32px; top: 8px; right: 8px; font-size: 1rem; }
+            .kiosk-footer { flex-wrap: wrap; gap: 10px; padding: 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+            .kiosk-footer > div { flex: 1; min-width: 0; }
+            .kiosk-footer .me-4 { margin-right: 14px !important; }
+            .kiosk-footer .rounded-circle { padding: 10px !important; }
+            .kiosk-footer .small { font-size: 0.65rem; }
+            #footerTotal { font-size: 1.5rem !important; overflow-wrap: anywhere; }
+            .btn-checkout { padding: 14px 18px; font-size: 1rem; min-height: 48px; }
+            .modal-odoo { border-radius: 18px; }
+            .modal-odoo .modal-header { padding: 16px; }
+            .modal-odoo .modal-body, .modal-odoo .modal-footer { padding: 16px !important; }
+            #clientName { font-size: 1.2rem !important; }
+            #cartListItems > div > .d-flex { flex-wrap: wrap; gap: 10px; }
+            #cartListItems strong { overflow-wrap: anywhere; min-width: 0; }
+        }
+        @media (max-width: 359.98px) {
+            .btn-checkout { width: 100%; }
+        }
+        @media (max-height: 500px) and (max-width: 767.98px) {
+            .cat-item { min-height: 44px; flex-direction: row; gap: 6px; }
+            .cat-item .cat-emoji { font-size: 1.2rem; margin: 0; }
+            .kiosk-header { padding: 6px 12px; }
+            .kiosk-header small { display: none; }
+            .kiosk-footer { padding-top: 8px; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+        }
     </style>
 </head>
 <body>
@@ -203,7 +269,7 @@ require_once 'config_loader.php';
 
 <!-- Modales se mantienen igual estructuralmente pero con estilos actualizados ... -->
 <div class="modal fade" id="cartModal" tabindex="-1">
-    <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content modal-odoo">
             <div class="modal-header">
                 <h5 class="modal-title fw-bold"><i class="fas fa-shopping-cart me-2"></i> Revisar Pedido</h5>
@@ -223,7 +289,7 @@ require_once 'config_loader.php';
 </div>
 
 <div class="modal fade" id="checkoutModal" tabindex="-1">
-    <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content modal-odoo">
             <div class="modal-header">
                 <h5 class="modal-title fw-bold"><i class="fas fa-paper-plane me-2"></i> Enviar Pedido</h5>
@@ -235,6 +301,8 @@ require_once 'config_loader.php';
                     <label class="form-label fw-black fs-5 mb-3">TU NOMBRE / NÚMERO DE MESA</label>
                     <input type="text" id="clientName" class="form-control form-control-lg rounded-4 text-center border-3 py-3" style="font-weight: 900; font-size: 1.8rem; border-color: var(--odoo-purple);" placeholder="Escribe aquí...">
                 </div>
+            </div>
+            <div class="modal-footer border-0 p-4">
                 <button class="btn btn-lg w-100 rounded-pill fw-bold py-3 fs-4" style="background:var(--odoo-accent); color:white; box-shadow: 0 10px 20px rgba(1, 126, 132, 0.3);" onclick="submitOrder()">
                     CONFIRMAR Y PEDIR
                 </button>
@@ -524,5 +592,6 @@ require_once 'config_loader.php';
     }
     initKiosk();
 </script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

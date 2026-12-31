@@ -610,5 +610,6 @@ const PHP_TITLE = '<?= addslashes($mapTitle) ?>';
 <script src="js/core.js"></script>
 <script src="js/renderer.js"></script>
 <script src="js/editor.js"></script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

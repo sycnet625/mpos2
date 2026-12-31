@@ -29,6 +29,10 @@ try {
 }
 
 require_once 'config_loader.php';
+require_once __DIR__ . '/pos_security.php';
+$syncToken = pos_security_ensure_csrf_token();
+$syncFlash = $_SESSION['pos_sync_flash'] ?? null;
+unset($_SESSION['pos_sync_flash']);
 session_write_close();
 require_once 'inventory_suite_layout.php';
 
@@ -526,15 +530,6 @@ function auditResumen(string $accion, array $d): string {
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<!-- Google tag (gtag.js) -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-ZM015S9N6M"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-
-  gtag('config', 'G-ZM015S9N6M');
-</script>
 
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -542,7 +537,7 @@ function auditResumen(string $accion, array $d): string {
     <link href="assets/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/all.min.css">
     <link rel="stylesheet" href="assets/css/inventory-suite.css">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="assets/js/chart.umd.js"></script>
     
     <style id="kpi-custom-styles">
         body.inventory-suite { font-family: 'Segoe UI', sans-serif; padding-bottom: 60px; }
@@ -730,7 +725,7 @@ function auditResumen(string $accion, array $d): string {
             <div>
                 <div class="section-title text-white-50 mb-2">Analitica / Operaciones</div>
                 <h1 class="h2 fw-bold mb-2">
-                    <i class="fas fa-chart-line me-2"></i><?php echo htmlspecialchars($systemBrandName); ?> — Bienvenido <?php echo htmlspecialchars($_SESSION['admin_user_name'] ?? $_SESSION['user_name'] ?? 'Admin'); ?>
+                    <i class="fas fa-chart-line me-2"></i><?php echo htmlspecialchars($systemBrandName); ?> — Bienvenido <span data-pos-user-name><?php echo htmlspecialchars($_SESSION['cajero'] ?? $_SESSION['admin_user_name'] ?? $_SESSION['user_name'] ?? 'Admin'); ?></span>
                 </h1>
                 <p class="mb-3 text-white-50">Vista integral de ventas, inventario, reservas, ecommerce y auditoria operativa para <?php echo htmlspecialchars($companyBrandName); ?>.</p>
                 <div class="d-flex flex-wrap gap-2">
@@ -740,6 +735,7 @@ function auditResumen(string $accion, array $d): string {
                     <span class="kpi-chip"><i class="fas fa-calendar-alt me-1"></i><?= htmlspecialchars($fechaInicio) ?> a <?= htmlspecialchars($fechaFin) ?></span>
                 </div>            </div>
             <div class="d-flex flex-wrap gap-2">
+                <a href="pos_ai.php" class="btn btn-light"><i class="fas fa-robot me-1"></i>Asistente IA</a>
                 <a href="pos_purchases.php" class="btn btn-success"><i class="fas fa-dolly-flatbed me-1"></i>Compras</a>
                 <a href="products_table.php" class="btn btn-outline-light"><i class="fas fa-boxes me-1"></i>Inventario</a>
             </div>
@@ -765,6 +761,7 @@ function auditResumen(string $accion, array $d): string {
     <li class="nav-item"><button class="nav-link" data-bs-toggle="pill" data-bs-target="#tab-web" type="button"><i class="fas fa-shopping-cart me-1"></i> Web & Ecommerce</button></li>
     <li class="nav-item"><button class="nav-link" data-bs-toggle="pill" data-bs-target="#tab-promo" type="button"><i class="fas fa-bullhorn me-1"></i> Promociones {$promoBadge}</button></li>
     <li class="nav-item"><button class="nav-link" data-bs-toggle="pill" data-bs-target="#tab-auditoria" type="button"><i class="fas fa-shield-alt me-1"></i> Auditoría {$auditBadge}</button></li>
+    <li class="nav-item"><button class="nav-link" data-bs-toggle="pill" data-bs-target="#tab-sincronizacion" type="button" id="btnTabSincronizacion" role="tab" aria-controls="tab-sincronizacion"><i class="fas fa-arrows-rotate me-1"></i> Sincronización</button></li>
 </ul>
 HTML;
 
@@ -1905,6 +1902,7 @@ HTML;
 
         </div><!-- /tab-auditoria -->
 
+        <?php include __DIR__ . '/dashboard_sincronizacion.php'; ?>
     </div><!-- /tab-content -->
 </div><!-- /container-fluid -->
 
@@ -2293,5 +2291,10 @@ function auditFilter() {
 </script>
 
 <?php include_once 'menu_master.php'; ?>
+<script>
+if (location.hash === '#tab-sincronizacion') {
+    bootstrap.Tab.getOrCreateInstance(document.getElementById('btnTabSincronizacion')).show();
+}
+</script>
 </body>
 </html>

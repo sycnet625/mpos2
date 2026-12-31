@@ -124,5 +124,6 @@ if ($decl['periodo_tipo'] === 'anual' && $hoy <= $corte28feb) $descSugerido += 5
         <button class="btn btn-primary mt-3"><i class="fas fa-save me-1"></i>Registrar pago</button>
     </div></form>
 </div>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

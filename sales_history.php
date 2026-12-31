@@ -1017,9 +1017,9 @@ $resumenTexto = implode("\n", $resumenTextoLineas);
         });
     }
 
-    loadReportScript('https://cdn.jsdelivr.net/npm/chart.js')
+    loadReportScript('assets/js/chart.umd.js')
         .then(function () {
-            return loadReportScript('https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.0.0').catch(function () {});
+            return loadReportScript('assets/js/chartjs-plugin-datalabels.min.js').catch(function () {});
         })
         .then(initSalesChart)
         .catch(showChartUnavailable);

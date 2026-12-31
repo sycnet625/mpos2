@@ -2,6 +2,7 @@
 // ARCHIVO: kardex_engine.php
 // VERSIÓN: 3.3 (CORRECCIÓN: REGISTRO DE USUARIO EN KARDEX)
 require_once 'db.php';
+require_once __DIR__ . '/pos_sync_core.php';
 
 class KardexEngine {
 
@@ -60,16 +61,16 @@ class KardexEngine {
     /**
      * WRAPPER ESPECIAL PARA EL POS (Sigue funcionando igual)
      */
-    public function registrarVenta($producto_id, $cantidad, $id_venta, $usuario, $fecha, $almacen_id = 1, $sucursal_id = null, $empresa_id = null) {
+    public function registrarVenta($producto_id, $cantidad, $id_venta, $usuario, $fecha, $almacen_id = 1, $sucursal_id = null, $empresa_id = null, ?callable $capturar = null) {
         $cantidad_salida = -abs(floatval($cantidad));
-        return self::_ejecutarLogica($this->pdo, $producto_id, $almacen_id, $cantidad_salida, 'VENTA', "Venta #$id_venta", null, $sucursal_id, $fecha, $usuario, $empresa_id);
+        return self::_ejecutarLogica($this->pdo, $producto_id, $almacen_id, $cantidad_salida, 'VENTA', "Venta #$id_venta", null, $sucursal_id, $fecha, $usuario, $empresa_id, $capturar);
     }
 
     /**
      * LÓGICA CENTRAL ÚNICA (Privada)
      * Firma actualizada para incluir $usuario
      */
-    private static function _ejecutarLogica($pdo, $producto_id, $almacen_id, $cantidad, $tipo, $referencia, $costo_unitario = null, $sucursal_id = null, $fecha = null, $usuario = null, $empresa_id = null) {
+    private static function _ejecutarLogica($pdo, $producto_id, $almacen_id, $cantidad, $tipo, $referencia, $costo_unitario = null, $sucursal_id = null, $fecha = null, $usuario = null, $empresa_id = null, ?callable $capturar = null) {
         try {
             if (!$pdo instanceof PDO) throw new Exception("Primer parámetro debe ser una instancia de PDO");
             if (!$fecha) $fecha = date('Y-m-d H:i:s');
@@ -128,8 +129,20 @@ class KardexEngine {
                 $stmtInsert->execute([$producto_id, $almacen_id, $fecha, $tipo, $cantidad, $saldo_anterior, $nuevo_saldo, $referencia, $costo_unitario, $sucursal_id, $usuario]);
             }
 
+            $idMovimiento = $pdo->lastInsertId();
             $stmtUpdateStock = $pdo->prepare("INSERT INTO stock_almacen (id_almacen, id_producto, cantidad, id_sucursal, ultima_actualizacion) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE cantidad = ?, ultima_actualizacion = ?");
             $stmtUpdateStock->execute([$almacen_id, $producto_id, $nuevo_saldo, $sucursal_id, $fecha, $nuevo_saldo, $fecha]);
+
+            if ($capturar || pos_sync_es_origen((int)$empresa_id, (int)$sucursal_id)) {
+                $movimiento = [
+                    'id'=>$idMovimiento, 'id_producto'=>$producto_id, 'id_almacen'=>$almacen_id,
+                    'fecha'=>$fecha, 'tipo_movimiento'=>$tipo, 'cantidad'=>number_format((float)$cantidad,3,'.',''),
+                    'saldo_anterior'=>number_format($saldo_anterior,3,'.',''), 'saldo_actual'=>number_format($nuevo_saldo,3,'.',''),
+                    'referencia'=>$referencia, 'costo_unitario'=>$costo_unitario, 'usuario'=>$usuario
+                ];
+                if ($capturar) $capturar($movimiento);
+                else pos_sync_outbox($pdo,(int)$empresa_id,(int)$sucursal_id,'kardex',$movimiento);
+            }
 
             if ($startedTx) $pdo->commit();
             return true;

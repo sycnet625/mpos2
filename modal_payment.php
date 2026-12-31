@@ -157,13 +157,14 @@ function renderPaymentMethodsPOS() {
     const metodos   = window.METODOS_PAGO_POS || [];
     container.innerHTML = '';
     metodos.forEach((m, i) => {
-        const safeId = 'mode_' + m.id.replace(/\W/g, '_');
+        const safeId = 'mode_' + String(m.id).replace(/\W/g, '_');
+        const methodArgument = escHtml(JSON.stringify(String(m.id)));
         const isWarning = m.color_bootstrap === 'warning';
         container.innerHTML += `
             <input type="radio" class="btn-check" name="paymentMode" id="${safeId}" autocomplete="off"
-                   ${i === 0 ? 'checked' : ''} onclick="setPaymentMode('${m.id.replace(/'/g,"\\'")}')">
-            <label class="btn btn-outline-${m.color_bootstrap} fw-bold${isWarning ? ' text-dark' : ''}" for="${safeId}">
-                <i class="fas ${m.icono} me-1"></i>${m.nombre}
+                   ${i === 0 ? 'checked' : ''} onclick="setPaymentMode(${methodArgument})">
+            <label class="btn btn-outline-${escHtml(m.color_bootstrap || 'secondary')} fw-bold${isWarning ? ' text-dark' : ''}" for="${safeId}">
+                <i class="fas ${escHtml(m.icono || '')} me-1"></i>${escHtml(m.nombre)}
             </label>`;
     });
     if (metodos.length > 1) {
@@ -184,15 +185,16 @@ function renderMixedInputsPOS() {
     metodos.forEach(m => {
         const color  = m.color_bootstrap || 'secondary';
         const dark   = color === 'warning' ? 'text-dark' : 'text-white';
+        const methodArgument = escHtml(JSON.stringify(String(m.id)));
         container.innerHTML += `
             <div class="input-group mb-2">
-                <span class="input-group-text bg-${color} ${dark}" style="width:130px; cursor:pointer;"
-                      onclick="fillRemainingMixed('${m.id.replace(/'/g,"\\'")}')"
-                      title="Click para completar restante">${m.nombre}</span>
+                <span class="input-group-text bg-${escHtml(color)} ${dark}" style="width:130px; cursor:pointer;"
+                      onclick="fillRemainingMixed(${methodArgument})"
+                      title="Click para completar restante">${escHtml(m.nombre)}</span>
                 <input type="number" class="form-control split-payment-input text-end"
-                       id="payMixed_${m.id.replace(/\W/g,'_')}" data-method-id="${m.id}"
+                       id="payMixed_${String(m.id).replace(/\W/g,'_')}" data-method-id="${escHtml(m.id)}"
                        placeholder="0.00" min="0" step="0.01"
-                       oninput="autoCompleteMixedDynamic('${m.id.replace(/'/g,"\\'")}')">
+                       oninput="autoCompleteMixedDynamic(${methodArgument})">
             </div>`;
     });
 }
@@ -532,13 +534,14 @@ window.confirmPayment = async function() {
         monto_moneda_original: parseFloat((currentSaleTotal / posCurrentTC).toFixed(2)),
     };
 
+    const printRequested = document.getElementById('printTicket').checked;
     bootstrap.Modal.getInstance(document.getElementById('paymentModal')).hide();
     try {
         const r   = await fetch('pos_save.php', { method: 'POST', headers: (window.posJsonHeaders ? window.posJsonHeaders() : { 'Content-Type': 'application/json' }), body: JSON.stringify(payload) });
         const res = await r.json();
         if (res.status === 'success') {
             Synth.cash();
-            if (document.getElementById('printTicket').checked) window.open('ticket_view.php?id=' + res.id, 'Ticket', 'width=380,height=600');
+            if (printRequested) window.open('ticket_view.php?id=' + res.id, 'Ticket', 'width=380,height=600');
             else showToast('Venta #' + res.id + ' Registrada');
             // El servidor devuelve también los componentes reales descontados
             // (por ejemplo, los productos que forman un combo). Así todas las
@@ -547,16 +550,18 @@ window.confirmPayment = async function() {
                 ...payload.items.map(item => item.id),
                 ...(Array.isArray(res.affected_codes) ? res.affected_codes : [])
             ];
-            finishSale();
+            await finishSale();
             // pos_save.php ya descontó el inventario. Reconciliar las tarjetas
             // con la existencia real evita dejar visible el stock del catálogo
             // cacheado hasta que el usuario haga un hard reload.
             if (typeof refreshProductStock === 'function') {
                 await refreshProductStock(soldCodes, { allowFullRefresh: true });
             }
+        } else if (typeof handleSessionAuthFailure === 'function' && await handleSessionAuthFailure(res, () => window.confirmPayment(), 'Inicio de sesion requerido para registrar la venta.')) {
+            return;
         } else {
             alert('Error: ' + res.msg);
         }
-    } catch (e) { saveOffline(payload); }
+    } catch (e) { await saveOffline(payload, printRequested); }
 };
 </script>

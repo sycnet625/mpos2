@@ -1,0 +1,97 @@
+/* Identificación visible del servidor LAN en el POS y el menú compartido. */
+.palweb-lan-indicator {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-width: 180px;
+    min-height: 64px;
+    padding: 12px 18px;
+    border: 3px solid #000;
+    border-radius: 14px;
+    background: #ffdf00 !important;
+    color: #000 !important;
+    font: 900 24px/1.1 system-ui, sans-serif !important;
+    letter-spacing: .04em;
+    white-space: nowrap;
+    box-shadow: 0 5px 16px #0003;
+}
+.palweb-lan-indicator strong,
+.palweb-lan-indicator svg { color: #000 !important; }
+.palweb-lan-indicator strong { font-weight: 900 !important; }
+.palweb-lan-label { min-width: 0; }
+.palweb-lan-label small {
+    display: block;
+    margin-top: 3px;
+    font: 700 13px/1.25 system-ui, sans-serif;
+    letter-spacing: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+[data-lan-caja] { overflow-wrap: anywhere; max-width: 100%; }
+.palweb-lan-indicator--pos {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    min-height: 58px;
+    margin-bottom: 4px;
+}
+#pwFloatBtn[data-lan-mode="1"] {
+    width: auto;
+    height: auto;
+    min-width: 180px;
+    min-height: 64px;
+    border: 0;
+    border-radius: 14px;
+    background: #ffdf00 !important;
+    color: #000 !important;
+    animation: none !important;
+}
+#pwFloatBtn[data-lan-mode="1"] #pwMainIcon { display: none !important; }
+#pwFloatBtn[data-lan-mode="1"] .palweb-lan-indicator { box-shadow: none; }
+#pwFloatBtn:focus-visible { outline: 4px solid #000; outline-offset: 4px; }
+@media (max-width: 480px) {
+    .palweb-lan-indicator { min-width: 164px; min-height: 58px; font-size: 21px !important; padding: 10px 14px; }
+    #pwFloatBtn[data-lan-mode="1"] { min-width: 164px; min-height: 58px; }
+    .palweb-lan-indicator--pos { min-width: 0; }
+}
+/* En el acceso con PIN basta una insignia discreta, como el icono del menú. */
+#pinOverlay .palweb-lan-indicator--pos {
+    display: inline-flex;
+    width: auto;
+    max-width: 100%;
+    min-width: 0;
+    min-height: 26px;
+    margin: 0 auto 8px;
+    padding: 4px 7px;
+    gap: 5px;
+    border: 1px solid #b89d00;
+    border-radius: 7px;
+    box-shadow: none;
+    font: 700 10px/1.2 system-ui, sans-serif !important;
+    letter-spacing: 0;
+    white-space: nowrap;
+}
+#pinOverlay .palweb-lan-indicator--pos svg {
+    width: 16px;
+    height: 14px;
+    flex-shrink: 0;
+}
+#pinOverlay .palweb-lan-label strong {
+    font: 700 10px/1.2 system-ui, sans-serif !important;
+}
+/* Conservar el estado del servidor para lectores de pantalla sin alargar el cartel. */
+#pinOverlay [data-lan-server] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+}
+@media print { .palweb-lan-indicator { display: none !important; } }

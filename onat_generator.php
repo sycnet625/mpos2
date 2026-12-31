@@ -136,5 +136,6 @@ if ($format === 'pdf' && !empty($result['archivo_pdf']) && is_file($result['arch
     </div>
     <?php endif; ?>
 </div>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

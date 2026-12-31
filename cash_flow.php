@@ -143,7 +143,7 @@ function getDiaSemana($fecha) {
     <meta charset="UTF-8"><title>Flujo de Caja Consolidado</title>
     <link href="assets/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/all.min.css">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="assets/js/chart.umd.js"></script>
     <style>
         :root { --bg-inv: #f1f8e9; --bg-ing: #e3f2fd; --bg-gst: #fff3e0; --header-bg: #2c3e50; }
         body { background-color: #f4f7f6; font-family: 'Segoe UI', sans-serif; font-size: 0.8rem; }

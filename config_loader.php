@@ -2,6 +2,7 @@
 // ARCHIVO: config_loader.php
 // Carga centralizada de la configuración desde pos.cfg
 // Uso: require_once 'config_loader.php'; (provee $config global)
+require_once __DIR__ . '/red_local.php';
 
 if (!function_exists('config_loader_apply_session_context')) {
     function config_loader_apply_session_context(array &$config): void
@@ -137,10 +138,11 @@ if (!function_exists('config_loader_public_origin')) {
         }
 
         $host = trim((string)($_SERVER['HTTP_HOST'] ?? $_SERVER['HTTP_X_FORWARDED_HOST'] ?? ''));
-        $host = (string)preg_replace('/:\d+$/', '', $host);
-        if ($host !== '' && !in_array(strtolower($host), ['127.0.0.1', 'localhost'], true)) {
+        // Conservar el puerto y los accesos locales: en LAN pueden ser el único
+        // origen accesible. El sitio público configurado solo es fallback de CLI.
+        if ($host !== '') {
             $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-                || (($_SERVER['SERVER_PORT'] ?? '') === '443')
+                || ((int)($_SERVER['SERVER_PORT'] ?? 0) === 443)
                 || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
             return ($https ? 'https' : 'http') . '://' . $host;
         }
@@ -192,6 +194,7 @@ if (!isset($config)) {
         "id_almacen" => 1,
         "mostrar_materias_primas" => false,
         "mostrar_servicios" => true,
+        "comandas_cocina_activas" => false,
         "categorias_ocultas" => [],
         "mensajeria_tarifa_km" => 150,
         "cajeros" => [],
@@ -239,7 +242,7 @@ if (!isset($config)) {
     if ($isShop) {
         config_loader_apply_subdomain_context($config);
     } else {
-        config_loader_apply_session_context($config);
         config_loader_apply_user_context($config);
+        config_loader_apply_session_context($config);
     }
 }

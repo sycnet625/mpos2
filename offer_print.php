@@ -184,5 +184,6 @@ $ofertaVigencia = (int)($config['oferta_vigencia_dias'] ?? 15);
     </table>
     <div style="margin-top:30px; border-top:1px solid #ccc; padding-top:5px; font-size:10px; text-align:center;">Generado por <?= htmlspecialchars(config_loader_system_name()) ?> v3.0</div>
 </div>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

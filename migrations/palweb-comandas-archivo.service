@@ -1,0 +1,16 @@
+[Unit]
+Description=Archivar en TXT y retirar comandas de PalWeb anteriores a 7 días
+After=mariadb.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/var/www
+ExecStart=/usr/bin/php /var/www/migrations/archivar_comandas.php
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/log/palweb/comandas
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

@@ -4,6 +4,8 @@
 // Usa OpenSSL para firmar JWT ES256 y cURL multi para envíos paralelos.
 // La notificación se envía como "ping" vacío: el SW la recoge via push_api.php.
 
+require_once __DIR__ . '/red_local.php';
+
 class PushManager
 {
     private string $publicKeyB64;   // VAPID public key — base64url (65 bytes sin comprimir)
@@ -63,7 +65,7 @@ class PushManager
     // ─────────────────────────────────────────────────────────────────────
     public function sendToAll(array $subscriptions): array
     {
-        if (empty($subscriptions)) return [];
+        if (palweb_solo_lan() || empty($subscriptions)) return [];
 
         $mh      = curl_multi_init();
         $handles = [];

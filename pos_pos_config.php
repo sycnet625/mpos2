@@ -1,4 +1,14 @@
 <?php
+// Consolidar la pantalla antigua: no mantener otra edición que exponga PIN.
+require_once __DIR__ . '/pos_security.php';
+pos_security_bootstrap_session();
+if (($_SESSION['admin_logged_in'] ?? false) !== true) {
+    header('Location: login.php', true, 303);
+    exit;
+}
+pos_security_enforce_session(false);
+header('Location: pos_config.php', true, 303);
+exit;
 // ARCHIVO: /var/www/palweb/api/pos_config.php
 
 session_start();
@@ -20,6 +30,7 @@ $defaultConfig = [
     "mensajeria_tarifa_km" => 150, // NUEVO CAMPO DEFAULT
     "mostrar_materias_primas" => false,
     "mostrar_servicios" => true,
+    "comandas_cocina_activas" => false,
     "categorias_ocultas" => [],
     "notification_type_settings" => [
         "purchase_new" => true,
@@ -78,6 +89,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             "mensajeria_tarifa_km" => floatval($_POST['mensajeria_tarifa_km']), // GUARDAR TARIFA
             "mostrar_materias_primas" => isset($_POST['mostrar_materias_primas']),
             "mostrar_servicios" => isset($_POST['mostrar_servicios']),
+            "comandas_cocina_activas" => isset($_POST['comandas_cocina_activas']),
             "categorias_ocultas" => $_POST['categorias_ocultas'] ?? [],
             "notification_type_settings" => [],
             "cajeros" => []
@@ -144,6 +156,11 @@ $allNotificationKeys = array_values(array_unique(array_merge(array_keys($notific
 
         <div class="cfg-tab d-none" data-tab-panel="tecnico">
         <div class="card"><div class="card-header fw-bold text-danger">Técnico y Envíos</div><div class="card-body row g-3">
+            <div class="col-12 form-check form-switch ms-2">
+                <input class="form-check-input" type="checkbox" id="comandas_cocina_activas" name="comandas_cocina_activas" value="1" <?php echo !empty($currentConfig['comandas_cocina_activas']) ? 'checked' : ''; ?>>
+                <label class="form-check-label" for="comandas_cocina_activas">Activar comandas de cocina</label>
+                <div class="form-text">Desactivadas por defecto. Sin comandas ni avisos push de cocina mientras esta opción esté apagada.</div>
+            </div>
             <div class="col-md-3"><label class="form-label">ID Empresa</label><input type="number" name="id_empresa" class="form-control" value="<?php echo $currentConfig['id_empresa']; ?>"></div>
             <div class="col-md-3"><label class="form-label">ID Sucursal</label><input type="number" name="id_sucursal" class="form-control" value="<?php echo $currentConfig['id_sucursal']; ?>"></div>
             <div class="col-md-3"><label class="form-label">ID Almacén</label><input type="number" name="id_almacen" class="form-control" value="<?php echo $currentConfig['id_almacen']; ?>"></div>
@@ -203,5 +220,6 @@ function showCfgTab(name, btn){
     btn.classList.add('active');
 }
 </script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

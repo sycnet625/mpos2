@@ -278,5 +278,6 @@ $watermark = ($factura['estado'] === 'ANULADA') ? 'opacity: 0.5; background-imag
 
 </div>
 
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

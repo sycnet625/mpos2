@@ -5,9 +5,18 @@
 
 session_start();
 header('Content-Type: text/html; charset=utf-8');
+require_once __DIR__ . '/pos_sync_core.php';
+if (pos_sync_config()) {
+    header('Location: dashboard.php#tab-sincronizacion',true,303);
+    exit;
+}
 
 // Cargar DB
 require_once __DIR__ . '/db.php';
+if (pos_sync_config($pdo)) {
+    header('Location: dashboard.php#tab-sincronizacion',true,303);
+    exit;
+}
 
 // Archivo de configuración
 $configFile = __DIR__ . '/pos.cfg';

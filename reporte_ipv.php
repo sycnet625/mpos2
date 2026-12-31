@@ -301,7 +301,7 @@ try {
         <?php else: ?>
             <a href="?start=<?php echo urlencode($start); ?>&end=<?php echo urlencode($end); ?>&sales_only=<?php echo urlencode($filter_mode); ?>" style="display:inline-block; padding:3px 8px; border:1px solid #999; background:#fff; color:#333; text-decoration:none; border-radius:3px;">Quitar filtro físico</a>
         <?php endif; ?>
-        <button type="button" onclick="window.print()">Imprimir PDF</button>
+        <button type="button" onclick="window.print()"><?php echo $blank_ipv ? 'Imprimir IPV en blanco' : 'Imprimir PDF'; ?></button>
         <a href="?blank_ipv=1" target="_blank" style="display:inline-block; padding:3px 8px; border:1px solid #2F75B5; background:#2F75B5; color:#fff; text-decoration:none; border-radius:3px;">Imprimir IPV en blanco</a>
     </form>
 </div>
@@ -417,6 +417,16 @@ try {
 </div>
 
 
+
+<?php if ($blank_ipv): ?>
+<script>
+// Abrir la impresión después de cargar la plantilla; el botón permite reintentar
+// si el navegador bloquea el diálogo automático.
+window.addEventListener('load', function () {
+    window.setTimeout(function () { window.print(); }, 250);
+}, { once: true });
+</script>
+<?php endif; ?>
 
 <?php define('DISABLE_MENU_MASTER', true); include_once 'menu_master.php'; ?>
 </body>

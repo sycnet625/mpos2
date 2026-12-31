@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'self' 'unsafe-inline'; img-src data: https://tile.openstreetmap.org">
+<link rel="stylesheet" href="leaflet.css">
+<style>
+html, body, #map {height:100%; margin:0}
+.stop {background:#00665d;color:#fff;border:2px solid white;border-radius:50%;text-align:center;font:bold 15px/28px sans-serif}
+.rider {background:#a03371}
+</style>
+<script src="leaflet.js"></script>
+</head>
+<body>
+<div id="map"></div>
+<script>
+const map=L.map('map').setView([23.106,-82.38],12);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+const riders=L.layerGroup().addTo(map);
+function positions(data){
+    riders.clearLayers();
+    for(const [lat,lon,id] of data) {
+        L.marker([lat,lon],{icon:L.divIcon({className:'stop rider',html:'R'+id,iconSize:[28,28]})}).addTo(riders);
+    }
+}
+let chosen=null;
+function draw(data,select){
+    let pin=null;
+    function pick(latlng){
+        if(pin) pin.remove();
+        chosen=[latlng.lat,latlng.lng];
+        pin=L.circleMarker(latlng,{radius:10,color:'#9b174d',fillOpacity:0.85}).addTo(map);
+    }
+    if(select) map.on('click',e=>pick(e.latlng));
+    const bounds=[],line=[];
+    for(const [lat,lon,label,driver] of data){
+        const p=L.latLng(lat,lon);
+        bounds.push(p);
+        if(select) {pick(p);continue;}
+        if(!driver) line.push(p);
+        L.marker(p,{icon:L.divIcon({className:driver?'stop rider':'stop',html:driver?'R'+label:String(label),iconSize:[28,28]})}).addTo(driver?riders:map);
+    }
+    if(line.length>1) L.polyline(line,{color:'#00665d',dashArray:'6 6',weight:3}).addTo(map);
+    if(bounds.length) map.fitBounds(bounds,{padding:[28,28],maxZoom:16});
+    setTimeout(()=>map.invalidateSize(),200);
+}
+</script>
+</body></html>

@@ -276,5 +276,6 @@ $invalidCount = count($selectedSkus) - count($items);
     </div>
 <?php endif; ?>
 
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

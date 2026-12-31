@@ -1,5 +1,15 @@
 <?php
 
+// La red de afiliados está desactivada, incluidas sus tareas automatizadas.
+if (PHP_SAPI === 'cli') {
+    fwrite(STDERR, "La red de afiliados está desactivada.\n");
+    exit(1);
+}
+http_response_code(503);
+header('Content-Type: text/plain; charset=utf-8');
+header('Cache-Control: no-store');
+exit('La red de afiliados está desactivada.');
+
 require_once __DIR__ . '/../config_loader.php';
 
 if (!defined('AFF_OWNER_CODE')) {

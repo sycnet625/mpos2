@@ -3427,5 +3427,6 @@ window.addEventListener('resize', resize);
 resize();
 requestAnimationFrame(loop);
 </script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

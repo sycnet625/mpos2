@@ -3,7 +3,18 @@
 // Recibe cambios de las sucursales y distribuye actualizaciones globales.
 
 header('Content-Type: application/json');
+require_once __DIR__ . '/pos_sync_core.php';
+if (pos_sync_config()) {
+    http_response_code(410);
+    echo '{"error":"Este servidor usa pos_sync_api.php"}';
+    exit;
+}
 require_once '../db.php'; // Asegúrate de que apunte a tu conexión DB en AWS
+if (pos_sync_config($pdo)) {
+    http_response_code(410);
+    echo '{"error":"Este servidor usa pos_sync_api.php"}';
+    exit;
+}
 
 // 🔒 SEGURIDAD: Token simple para evitar accesos no autorizados
 $API_KEY = "CubaLibre2026SecureSync"; // CAMBIA ESTO por una clave compleja

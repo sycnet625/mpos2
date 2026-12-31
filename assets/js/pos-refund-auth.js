@@ -1,6 +1,7 @@
 (function () {
     let modalElement = null;
     let pendingResolve = null;
+    let submittedPin = null;
 
     function getModal() {
         if (modalElement) return modalElement;
@@ -37,19 +38,20 @@
         form.addEventListener('submit', function (event) {
             event.preventDefault();
             if (!form.reportValidity() || !pendingResolve) return;
-            const pin = pinInput.value;
-            const resolve = pendingResolve;
-            pendingResolve = null;
+            submittedPin = pinInput.value;
             pinInput.value = '';
             bootstrap.Modal.getOrCreateInstance(modalElement).hide();
-            resolve(pin);
         });
         modalElement.addEventListener('hidden.bs.modal', function () {
             pinInput.value = '';
+            // El historial sigue abierto debajo del diálogo de autorización.
+            if (document.querySelector('.modal.show')) document.body.classList.add('modal-open');
             if (pendingResolve) {
                 const resolve = pendingResolve;
                 pendingResolve = null;
-                resolve(null);
+                const pin = submittedPin;
+                submittedPin = null;
+                resolve(pin);
             }
         });
         modalElement.addEventListener('shown.bs.modal', function () {
@@ -66,6 +68,7 @@
             pendingResolve = null;
             previousResolve(null);
         }
+        submittedPin = null;
         modal.querySelector('#posRefundPinAction').textContent = actionLabel
             ? `Ingrese el PIN maestro para ${actionLabel}.`
             : 'Ingrese el PIN maestro de un administrador de esta sucursal.';

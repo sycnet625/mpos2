@@ -13,6 +13,7 @@ if (!isset($_SESSION['admin_logged_in']) || $_SESSION['admin_logged_in'] !== tru
 }
 
 require_once 'config_loader.php';
+require_once 'informe_proveedores_helper.php';
 
 // ---------------------------------------------------------------
 // Migración: columna auditada en caja_sesiones
@@ -97,6 +98,10 @@ $empresaID  = $empresaIDDefault;
 foreach ($sucursales as $s) {
     if (intval($s['id']) === $sucursalID) { $empresaID = intval($s['id_empresa']); break; }
 }
+
+$proveedoresFiltro = proveedores_listar($pdo, $empresaID);
+$fProveedor = trim((string)($_GET['proveedor'] ?? ''));
+if ($fProveedor !== '' && !in_array($fProveedor, array_column($proveedoresFiltro, 'nombre'), true)) $fProveedor = '';
 
 $fDesde          = isset($_GET['fdesde'])   ? trim($_GET['fdesde'])   : '';
 $fHasta          = isset($_GET['fhasta'])   ? trim($_GET['fhasta'])   : '';
@@ -283,10 +288,10 @@ function calcularSet(PDO $pdo, array $ids, int $empresaID, int $sucursalID, arra
         }
     }
 
-    $sqlDet = "SELECT d.*, p.nombre, p.codigo, COALESCE(d.costo_unitario, p.costo) AS costo, p.categoria
+    $sqlDet = "SELECT d.*, p.nombre, p.codigo, COALESCE(d.costo_unitario, p.costo) AS costo, p.categoria, p.proveedor
                FROM ventas_detalle d
-               JOIN productos p ON d.id_producto = p.codigo
                JOIN ventas_cabecera v ON d.id_venta_cabecera = v.id
+               JOIN productos p ON d.id_producto = p.codigo AND p.id_empresa = v.id_empresa
                WHERE v.id_caja IN ($ph2)
                  AND v.id_empresa = ?
                  AND v.id_sucursal = ?
@@ -484,7 +489,7 @@ if ($haySeleccion) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title><?php echo htmlspecialchars('Reporte Multi-Sesión de Caja' . (!empty($clientesFiltroNombres) ? ' - ' . implode(' | ', $clientesFiltroNombres) : '')); ?></title>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@700;900&display=swap" rel="stylesheet">
+    <link href="assets/fonts/pos-fonts.css" rel="stylesheet">
     <link href="assets/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/all.min.css">
     <style>
@@ -709,6 +714,7 @@ if ($haySeleccion) {
                         <?php endforeach; ?>
                     </select>
                 </div>
+                <div class="col-md-2 col-sm-6"><label for="fProveedor" class="form-label small mb-1">Proveedor</label><select id="fProveedor" name="proveedor" class="form-select form-select-sm"><option value="">Todos</option><?php foreach ($proveedoresFiltro as $prov): ?><option value="<?= htmlspecialchars($prov['nombre'], ENT_QUOTES, 'UTF-8') ?>" <?= $fProveedor === $prov['nombre'] ? 'selected' : '' ?>><?= htmlspecialchars($prov['nombre'], ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></div>
                 <div class="col-md-2">
                     <label class="form-label small mb-1">Desde</label>
                     <input type="date" class="form-control form-control-sm" name="fdesde" value="<?php echo htmlspecialchars($fDesde); ?>">
@@ -894,6 +900,9 @@ if ($haySeleccion) {
         </div>
     <?php endif; ?>
 
+    <?php informe_proveedores_render(informe_proveedores_agrupar($A['detalles'], $A['tickets'], $fProveedor), 'Ventas de productos por proveedor · Selección A'); ?>
+    <?php if ($hayComparativa && $B): informe_proveedores_render(informe_proveedores_agrupar($B['detalles'], $B['tickets'], $fProveedor), 'Ventas de productos por proveedor · Selección B'); endif; ?>
+    <p class="small text-muted">Los indicadores y movimientos de caja siguientes corresponden a las sesiones completas y al filtro de cliente seleccionado.</p>
     <!-- Resumen físico -->
     <div class="row g-3 mb-2">
         <div class="col-md-3 col-sm-6"><div class="kpi-card border-start border-4 border-info"><small class="text-muted fw-bold">SESIONES</small><h3 class="fw-bold mb-0"><?php echo count($A['sesiones']); ?></h3></div></div>
@@ -1166,7 +1175,7 @@ if ($haySeleccion) {
 </div><!-- /container-fluid -->
 
 <script src="assets/js/bootstrap.bundle.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="assets/js/chart.umd.js"></script>
 <script>
 const SUCURSAL = <?php echo $sucursalID; ?>;
 const SK = 'rcm_sel_' + SUCURSAL;

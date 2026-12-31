@@ -187,8 +187,7 @@ try {
 
     // Comanda para cocina
     if (!empty($itemsCocina) && !$esReserva) {
-        $pdo->prepare("INSERT INTO comandas (id_venta, items_json, estado, fecha_creacion) VALUES (?, ?, 'pendiente', ?)")
-            ->execute([$idVenta, json_encode($itemsCocina), $fechaVenta]);
+        pos_crear_comanda($pdo, $config, $idVenta, $itemsCocina, $fechaVenta);
     }
 
     if ($sinExistencia) {
@@ -229,7 +228,7 @@ try {
                 $esReserva ? 'reservation_web_new' : 'web_order_new'
             );
         }
-        if (!empty($itemsCocina) && !$esReserva) {
+        if (pos_comandas_cocina_activas($config) && !empty($itemsCocina) && !$esReserva) {
             $resumen = implode(', ', array_map(fn($i) => $i['qty'] . '× ' . $i['name'], array_slice($itemsCocina, 0, 3)));
             push_notify($pdo, 'cocina', '🍳 Nueva comanda #' . $idVenta, $resumen, '/marinero/cocina.php', 'kitchen_new_ticket');
         }

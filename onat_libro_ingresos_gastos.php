@@ -151,5 +151,6 @@ $totGas = array_sum(array_map(fn($r) => $r['tipo'] === 'GASTO'   ? floatval($r['
         </div>
     </div>
 </div>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

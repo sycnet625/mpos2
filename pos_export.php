@@ -22,7 +22,7 @@ $sucursalID = isset($_GET['f_sucursal']) && is_numeric($_GET['f_sucursal'])
     ? (int)$_GET['f_sucursal'] : $contextSucursal;
 $almacenID = isset($_GET['f_almacen']) && is_numeric($_GET['f_almacen'])
     ? (int)$_GET['f_almacen'] : $contextAlmacen;
-$stmtScope = $pdo->prepare("SELECT id FROM almacenes WHERE id = ? AND id_empresa = ? AND id_sucursal = ? AND COALESCE(activo, 1) = 1 LIMIT 1");
+$stmtScope = $pdo->prepare("SELECT a.id FROM almacenes a INNER JOIN sucursales s ON s.id = a.id_sucursal WHERE a.id = ? AND s.id_empresa = ? AND a.id_sucursal = ? AND COALESCE(a.activo, 1) = 1 LIMIT 1");
 $stmtScope->execute([$almacenID, $empresaID, $sucursalID]);
 if (!$stmtScope->fetchColumn()) {
     http_response_code(400);

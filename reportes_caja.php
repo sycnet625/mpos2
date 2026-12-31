@@ -16,10 +16,14 @@ if (!isset($_SESSION['admin_logged_in']) || $_SESSION['admin_logged_in'] !== tru
 
 // 1. CARGAR CONFIG
 require_once 'config_loader.php';
+require_once 'informe_proveedores_helper.php';
 
 $empresaID = intval($_SESSION['id_empresa'] ?? $config['id_empresa'] ?? 1);
 $sucursalID = intval($_SESSION['id_sucursal'] ?? $config['id_sucursal'] ?? 1);
 $almacenID = intval($_SESSION['id_almacen'] ?? $config['id_almacen'] ?? 1);
+$proveedoresFiltro = proveedores_listar($pdo, $empresaID);
+$fProveedor = trim((string)($_GET['proveedor'] ?? ''));
+if ($fProveedor !== '' && !in_array($fProveedor, array_column($proveedoresFiltro, 'nombre'), true)) $fProveedor = '';
 
 // 2. DETERMINAR SESIÓN
 $idSesion = isset($_GET['id']) ? intval($_GET['id']) : 0;
@@ -71,7 +75,7 @@ $tickets = $stmtT->fetchAll(PDO::FETCH_ASSOC);
 
 // Detalles
 // CORRECCIÓN: JOIN por p.codigo (El ID numérico ya no existe)
-$sqlDetalles = "SELECT d.*, p.nombre, p.codigo, p.costo, p.categoria
+$sqlDetalles = "SELECT d.*, p.nombre, p.codigo, p.costo, p.categoria, p.proveedor
                 FROM ventas_detalle d
                 JOIN ventas_cabecera v ON d.id_venta_cabecera = v.id
                 JOIN productos p ON d.id_producto = p.codigo AND p.id_empresa = v.id_empresa
@@ -211,7 +215,7 @@ $resumenTexto = implode("\n", $resumenTextoLineas);
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Reporte Caja #<?php echo $idSesion; ?></title>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@700;900&display=swap" rel="stylesheet">
+    <link href="assets/fonts/pos-fonts.css" rel="stylesheet">
     <link href="assets/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/all.min.css">
     <style>
@@ -335,6 +339,10 @@ $resumenTexto = implode("\n", $resumenTextoLineas);
             <a href="pos.php" class="btn btn-primary btn-sm"><i class="fas fa-desktop"></i> POS</a>
         </div>
     </div>
+
+    <form method="get" class="card card-body mb-3 no-print"><input type="hidden" name="id" value="<?= (int)$idSesion ?>"><div class="row g-2 align-items-end"><div class="col-sm-5"><label for="fProveedor" class="form-label">Proveedor</label><select id="fProveedor" name="proveedor" class="form-select"><option value="">Todos los proveedores</option><?php foreach ($proveedoresFiltro as $prov): ?><option value="<?= htmlspecialchars($prov['nombre'], ENT_QUOTES, 'UTF-8') ?>" <?= $fProveedor === $prov['nombre'] ? 'selected' : '' ?>><?= htmlspecialchars($prov['nombre'], ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></div><div class="col-auto"><button class="btn btn-primary">Filtrar ventas</button></div><div class="col-auto"><a class="btn btn-outline-secondary" href="informe_ventas_proveedores.php">Comparar proveedores</a></div></div></form>
+    <?php informe_proveedores_render(informe_proveedores_agrupar($allDetalles, $tickets, $fProveedor), 'Ventas de productos por proveedor'); ?>
+    <p class="small text-muted">Los indicadores y movimientos de caja siguientes corresponden al turno completo.</p>
 
     <div class="modal fade no-print" id="resumenTextoModal" tabindex="-1">
         <div class="modal-dialog modal-lg modal-dialog-scrollable">

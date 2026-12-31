@@ -57,5 +57,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       </div>
     </section>
   </main>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

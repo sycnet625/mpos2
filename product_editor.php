@@ -5,6 +5,8 @@ require_once __DIR__ . '/admin_security.php';
 ini_set('display_errors', 0);
 require_once 'db.php';
 require_once 'config_loader.php';
+require_once __DIR__ . '/proveedores_helper.php';
+require_once __DIR__ . '/product_image_pipeline.php';
 $EMP_ID = intval($config['id_empresa']);
 
 function product_editor_next_version_row(PDO $pdo, int $empId): int {
@@ -60,6 +62,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     codigo_barra_1    = ?,
                     codigo_barra_2    = ?,
                     categoria         = ?,
+                    proveedor         = ?,
                     precio            = ?,
                     precio_mayorista  = ?,
                     costo             = ?,
@@ -95,6 +98,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             trim((string)($_POST['codigo_barra_1'] ?? '')) ?: null,
             trim((string)($_POST['codigo_barra_2'] ?? '')) ?: null,
             $_POST['categoria'],
+            proveedores_validar($pdo, $EMP_ID, (string)($_POST['proveedor'] ?? '')),
             floatval($_POST['precio']),
             floatval($_POST['precio_mayorista']),
             floatval($_POST['costo']),
@@ -164,7 +168,7 @@ $stmt->execute([$sku, $EMP_ID]);
 $p = $stmt->fetch(PDO::FETCH_ASSOC);
 if (!$p) die('<div class="alert alert-warning">Producto no encontrado.</div>');
 
-$localPath = '/var/www/assets/product_images/';
+$proveedoresProducto = proveedores_listar($pdo, $EMP_ID);
 
 // Cargar precios por sucursal
 $stmtSucPrc = $pdo->prepare("SELECT id_sucursal, precio_costo, precio_venta, precio_mayorista FROM productos_precios_sucursal WHERE codigo_producto = ?");
@@ -202,6 +206,10 @@ $etiqColores = ['#ef4444'=>'Rojo','#f97316'=>'Naranja','#eab308'=>'Amarillo','#2
             <datalist id="catListEdit"></datalist>
         </div>
     </div>
+    <div class="mb-3"><label for="edit_proveedor" class="form-label small fw-bold">Proveedor</label>
+        <select id="edit_proveedor" onfocus="if (!this.dataset.cargando) { this.dataset.cargando='1'; const select=this; fetch('proveedores.php?listar=1', {cache:'no-store'}).then(r => { if (!r.ok) throw new Error(); return r.json(); }).then(items => { const valor=select.value; select.replaceChildren(new Option('Sin proveedor','')); items.forEach(p => select.add(new Option(p.nombre,p.nombre))); if (valor &amp;&amp; !items.some(p => p.nombre === valor)) select.add(new Option(valor,valor)); select.value=valor; }).catch(() => {}).finally(() => delete select.dataset.cargando); }" name="proveedor" class="form-select"><option value="">Sin proveedor</option>
+        <?php foreach ($proveedoresProducto as $proveedor): ?><option value="<?= htmlspecialchars($proveedor['nombre'], ENT_QUOTES, 'UTF-8') ?>" <?= ($p['proveedor'] ?? '') === $proveedor['nombre'] ? 'selected' : '' ?>><?= htmlspecialchars($proveedor['nombre'], ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?>
+        </select><a href="proveedores.php" target="_blank" rel="noopener" class="small">Administrar proveedores</a></div>
     <div class="row g-3 mb-3">
         <div class="col-md-6">
             <label class="form-label small fw-bold">Código de Barras 1</label>
@@ -227,11 +235,9 @@ $etiqColores = ['#ef4444'=>'Rojo','#f97316'=>'Naranja','#eab308'=>'Amarillo','#2
     ];
     foreach ($imgSlots as $slot => $slotLabel):
         $imgCode = ($slot === 'main') ? $sku : $sku . '_' . $slot;
-        $hasImg  = false; $imgV = '';
-        foreach (['.avif','.webp','.jpg'] as $_e) {
-            $f = $localPath . $imgCode . $_e;
-            if (file_exists($f)) { $hasImg = true; $imgV = '&v='.filemtime($f); break; }
-        }
+        $f = product_image_pipeline_find_existing_path($imgCode);
+        $hasImg = $f !== null;
+        $imgV = $hasImg ? '&v=' . filemtime($f) : '';
     ?>
     <div class="col-md-4">
         <div class="border rounded p-2 bg-light text-center h-100">

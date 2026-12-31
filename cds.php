@@ -143,6 +143,8 @@ $insectType = $config['customer_display_insect'] ?? 'mosca';
         }
         .sound-btn:hover { transform: scale(1.1); }
     </style>
+    <script src="assets/js/qrcode.min.js" defer></script>
+    <script src="assets/js/pos-customer-qr.js" defer></script>
 </head>
 <body>
 
@@ -260,10 +262,10 @@ $insectType = $config['customer_display_insect'] ?? 'mosca';
             $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? "https" : "http";
             $orderUrl = $protocol . "://" . $host . $path;
             
-            // Usar un generador de QR más confiable (api.qrserver.com)
-            $qrUrl = "https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=" . urlencode($orderUrl);
+            // El navegador genera el QR con la librería local.
+            $qrOrderUrl = htmlspecialchars($orderUrl, ENT_QUOTES, 'UTF-8');
         ?>
-        <img src="<?php echo $qrUrl; ?>" alt="QR Pedido" style="width: 200px; height: 200px; display: block; margin: 0 auto; min-height: 200px; min-width: 200px;">
+        <img data-order-url="<?php echo $qrOrderUrl; ?>" alt="QR Pedido" style="width: 200px; height: 200px; display: block; margin: 0 auto; min-height: 200px; min-width: 200px;">
     </div>
     <h1 class="display-3 fw-bold mt-2"><?php echo $config['nombre_empresa'] ?? 'PalWeb'; ?></h1>
     <p class="fs-4 opacity-75 animate__animated animate__pulse animate__infinite">Listo para su pedido...</p>
@@ -276,7 +278,7 @@ $insectType = $config['customer_display_insect'] ?? 'mosca';
 <div class="display-container">
     <div class="brand-side">
         <div class="qr-container" style="padding: 10px; background: rgba(255,255,255,0.2);">
-            <img src="<?php echo $qrUrl; ?>" style="width: 120px; height: 120px; filter: brightness(1.1);">
+            <img data-order-url="<?php echo $qrOrderUrl; ?>" style="width: 120px; height: 120px; filter: brightness(1.1);">
         </div>
         <h2 class="fw-bold m-0"><?php echo $config['nombre_empresa'] ?? 'PalWeb'; ?></h2>
         <p class="fs-6 opacity-75 mt-2">Pide desde tu móvil</p>

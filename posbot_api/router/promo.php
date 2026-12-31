@@ -1,4 +1,15 @@
 <?php
+function bot_promo_destination_group(string $id): ?array {
+    if (!str_ends_with($id, '@g.us')) return null;
+    $chats = bot_repo_read('bridge_chats_file', ['rows' => []]);
+    foreach ($chats['rows'] ?? [] as $chat) {
+        if (empty($chat['is_group']) || ($chat['id'] ?? '') !== $id) continue;
+        if (!empty($chat['admins_only']) && ($chat['is_admin'] ?? null) === false) return null;
+        return ['id' => $id, 'name' => $chat['name'] ?? $id];
+    }
+    return null;
+}
+
 if ($_SERVER['REQUEST_METHOD']==='GET' && $action==='promo_chats') {
     $q = trim((string)($_GET['q'] ?? ''));
     $search = function_exists('mb_strtolower') ? mb_strtolower($q, 'UTF-8') : strtolower($q);
@@ -11,7 +22,7 @@ if ($_SERVER['REQUEST_METHOD']==='GET' && $action==='promo_chats') {
                 $id = substr(trim((string)($row['wa_user_id'] ?? '')), 0, 120);
                 return [
                     'id' => $id,
-                    'name' => substr(trim((string)($row['wa_name'] ?? $id)), 0, 200),
+                    'name' => mb_substr(trim((string)($row['wa_name'] ?? $id)), 0, 200, 'UTF-8'),
                     'is_group' => 0,
                     'is_contact' => 1,
                 ];
@@ -22,7 +33,7 @@ if ($_SERVER['REQUEST_METHOD']==='GET' && $action==='promo_chats') {
     foreach (($data['rows'] ?? []) as $r) {
         $id = substr(trim((string)($r['id'] ?? '')), 0, 120);
         if ($id === '') continue;
-        $name = substr(trim((string)($r['name'] ?? $id)), 0, 200);
+        $name = mb_substr(trim((string)($r['name'] ?? $id)), 0, 200, 'UTF-8');
         if ($search !== '') {
             $haystackId = function_exists('mb_strtolower') ? mb_strtolower($id, 'UTF-8') : strtolower($id);
             $haystackName = function_exists('mb_strtolower') ? mb_strtolower($name, 'UTF-8') : strtolower($name);
@@ -34,6 +45,8 @@ if ($_SERVER['REQUEST_METHOD']==='GET' && $action==='promo_chats') {
             'id' => $id,
             'name' => $name,
             'is_group' => !empty($r['is_group']) ? 1 : 0,
+            'is_admin' => $r['is_admin'] ?? null,
+            'admins_only' => $r['admins_only'] ?? null,
             'is_contact' => !empty($r['is_contact']) ? 1 : 0,
         ];
     }
@@ -41,7 +54,7 @@ if ($_SERVER['REQUEST_METHOD']==='GET' && $action==='promo_chats') {
         if ((int)$a['is_group'] !== (int)$b['is_group']) return (int)$b['is_group'] <=> (int)$a['is_group'];
         return strcasecmp((string)$a['name'], (string)$b['name']);
     });
-    echo json_encode(['status' => 'success', 'updated_at' => $data['updated_at'] ?? null, 'rows' => $rows]); exit;
+    echo json_encode(['status' => 'success', 'updated_at' => $data['updated_at'] ?? null, 'rows' => $rows], JSON_INVALID_UTF8_SUBSTITUTE); exit;
 }
 
 if ($_SERVER['REQUEST_METHOD']==='GET' && $action==='promo_products') {
@@ -91,7 +104,7 @@ if ($_SERVER['REQUEST_METHOD']==='GET' && $action==='promo_products') {
 }
 
 if ($_SERVER['REQUEST_METHOD']==='GET' && $action==='promo_my_group_payload') {
-    $payload = bot_my_group_campaign_payload($pdo, $config);
+    $payload = bot_my_group_campaign_payload($pdo, $config, ($_GET['include_reservables'] ?? '1') !== '0');
     echo json_encode([
         'status' => 'success',
         'products' => $payload['products'],
@@ -99,6 +112,51 @@ if ($_SERVER['REQUEST_METHOD']==='GET' && $action==='promo_my_group_payload') {
         'outro_text' => $payload['outro_text']
     ]);
     exit;
+}
+
+if ($action === 'promo_my_group_prices' && in_array($_SERVER['REQUEST_METHOD'], ['GET', 'POST'], true)) {
+    require_once __DIR__ . '/../helpers/group_prices.php';
+    $sending = $_SERVER['REQUEST_METHOD'] === 'POST';
+    $in = $sending ? json_decode(file_get_contents('php://input'), true) : $_GET;
+    $destination = bot_promo_destination_group((string)($in['group_id'] ?? ''));
+    if (!$destination) {
+        echo json_encode(['status' => 'error', 'msg' => 'Grupo no disponible o sin permiso para publicar.']); exit;
+    }
+    try {
+        // El router abre la sesión de administrador después de cargar la configuración.
+        config_loader_apply_user_context($config);
+        config_loader_apply_session_context($config);
+        $rows = bot_group_price_catalog($pdo, $config);
+        $payload = bot_group_price_lists($rows, $config['moneda_default_pos'] ?? 'CUP');
+        if (!$payload['lists']) {
+            echo json_encode(['status' => 'error', 'msg' => 'No hay productos disponibles con precio para publicar.']); exit;
+        }
+        if (!$sending) {
+            echo json_encode(['status' => 'success', 'group' => $destination] + $payload); exit;
+        }
+        if (($in['version'] ?? '') !== $payload['version']) {
+            echo json_encode(['status' => 'error', 'msg' => 'La lista cambió. Vuelve a revisarla antes de enviar.']); exit;
+        }
+        if (!bot_validate_bridge_for_campaign()['ok']) {
+            echo json_encode(['status' => 'error', 'msg' => 'Conecta WhatsApp Web antes de publicar.']); exit;
+        }
+        $jobs = [];
+        foreach ($payload['lists'] as $list) {
+            $jobs[] = [
+                'target_id' => $destination['id'],
+                'type' => 'text',
+                'job_kind' => 'group_prices',
+                'text' => '*' . $list['category'] . "*\n```\n" . $list['table'] . "\n```"
+            ];
+        }
+        if (!bot_enqueue_bridge_jobs($jobs)) {
+            echo json_encode(['status' => 'error', 'msg' => 'No se pudo guardar la lista en la cola de WhatsApp.']); exit;
+        }
+        echo json_encode(['status' => 'success', 'messages' => count($jobs)]); exit;
+    } catch (Throwable $e) {
+        error_log('Error en lista de precios de Mi grupo: ' . $e->getMessage());
+        echo json_encode(['status' => 'error', 'msg' => 'No se pudo preparar la lista de precios.']); exit;
+    }
 }
 
 if ($_SERVER['REQUEST_METHOD']==='GET' && $action==='promo_templates') {
@@ -457,6 +515,30 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && $action==='promo_update') {
         if ((string)($job['id'] ?? '') !== $jobId) continue;
         $found = true;
 
+        if (array_key_exists('include_reservables', $in)) {
+            if (empty($job['my_group_mode']) || !in_array($job['status'] ?? '', ['scheduled','paused'], true)) {
+                echo json_encode(['status'=>'error','msg'=>'Solo se puede cambiar esta opción en un catálogo diario sin envío en curso.']); exit;
+            }
+            $include = !empty($in['include_reservables']);
+            $payload = bot_my_group_campaign_payload($pdo, $config, $include);
+            if (!$payload['products']) {
+                echo json_encode(['status'=>'error','msg'=>'No hay productos disponibles con esta selección.']); exit;
+            }
+            $job['include_reservables'] = $include;
+            $job['products'] = $payload['products'];
+            $job['outro_text'] = $payload['outro_text'];
+        }
+        if (isset($in['destination_group_id'])) {
+            if (count($job['targets'] ?? []) !== 1 || !str_ends_with($job['targets'][0]['id'] ?? '', '@g.us')
+                || !in_array($job['status'] ?? '', ['scheduled', 'paused'], true) || !empty($job['current_index'])) {
+                echo json_encode(['status'=>'error','msg'=>'No se puede cambiar el destino durante un envío.']); exit;
+            }
+            $destination = bot_promo_destination_group((string)$in['destination_group_id']);
+            if (!$destination) {
+                echo json_encode(['status'=>'error','msg'=>'Grupo no disponible o sin permiso para publicar.']); exit;
+            }
+            $job['targets'] = [$destination];
+        }
         if (array_key_exists('name', $in)) {
             $job['name'] = substr(trim((string)$in['name']), 0, 120);
         }
@@ -698,6 +780,16 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && $action==='promo_create') {
         $daysFinal = [];
     }
 
+    $myGroupMode = !empty($in['my_group_mode']);
+    $includeReservables = !array_key_exists('include_reservables', $in) || !empty($in['include_reservables']);
+    if ($myGroupMode) {
+        $payload = bot_my_group_campaign_payload($pdo, $config, $includeReservables);
+        $cleanProducts = $payload['products'];
+        $outroText = $payload['outro_text'];
+        if (!$cleanProducts) {
+            echo json_encode(['status'=>'error','msg'=>'No hay productos disponibles con esta selección.']); exit;
+        }
+    }
     $queue = bot_repo_read('promo_queue_file', ['jobs' => []]);
     $jobId = 'promo_' . date('Ymd_His') . '_' . bin2hex(random_bytes(3));
     $now = time();
@@ -712,6 +804,8 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && $action==='promo_create') {
         'text' => $text,
         'banner_images' => $cleanBannerImages,
         'outro_text' => $outroText,
+        'my_group_mode' => $myGroupMode,
+        'include_reservables' => $includeReservables,
         'targets' => $targetsFinal,
         'products' => $cleanProducts,
         'min_seconds' => $minSec,

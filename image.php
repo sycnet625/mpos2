@@ -59,7 +59,15 @@ if ($reqW > 0) {
     }
 }
 
-foreach ($bases as $base) {
+$fotoAprobada = __DIR__ . '/assets/product_images/sync-aprobadas/' . $safeCode . '.img';
+if (is_file($fotoAprobada)) {
+    $mimeAprobado = @getimagesize($fotoAprobada)['mime'] ?? null;
+    if (in_array($mimeAprobado,['image/jpeg','image/png','image/webp','image/avif'],true)) {
+        $path = $fotoAprobada;
+        $mime = $mimeAprobado;
+    }
+}
+foreach ($path === null ? $bases : [] as $base) {
     $candidateBases = [$base];
     if ($requestedPresetWidth > 0 && $requestedPresetWidth < 800) {
         array_unshift($candidateBases, $base . '_w' . $requestedPresetWidth);
@@ -102,7 +110,8 @@ function sendConditionalCacheHeaders(string $path, string $mime, string $variant
     $lastMod = gmdate('D, d M Y H:i:s', $mtime) . ' GMT';
 
     header('Content-Type: ' . $mime);
-    header('Cache-Control: public, max-age=604800, stale-while-revalidate=86400, immutable');
+    header(str_ends_with($path,'.img') ? 'Cache-Control: public, max-age=300'
+        : 'Cache-Control: public, max-age=604800, stale-while-revalidate=86400, immutable');
     header('Vary: Accept');
     header('ETag: ' . $etag);
     header('Last-Modified: ' . $lastMod);

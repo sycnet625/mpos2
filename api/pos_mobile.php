@@ -29,7 +29,7 @@ function mobile_input(): array {
 }
 
 function mobile_auth(): void {
-    if (!pos_security_is_authenticated()) mobile_json(['status' => 'error', 'msg' => 'Sesion requerida'], 401);
+    pos_security_enforce_session(false);
 }
 
 function mobile_csrf(array $input): void {
@@ -59,7 +59,8 @@ if ($action === 'login' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    $valid = $cashier && hash_equals((string)($cashier['pin'] ?? ''), $pin);
+    require_once dirname(__DIR__) . '/pos_pin_helpers.php';
+    $valid = $cashier && pos_pin_matches($pin, (string)($cashier['pin'] ?? ''));
     if (!$valid) {
         $attempts = (int)($_SESSION['mobile_failed_attempts'] ?? 0) + 1;
         $_SESSION['mobile_failed_attempts'] = $attempts;
@@ -70,6 +71,7 @@ if ($action === 'login' && $_SERVER['REQUEST_METHOD'] === 'POST') {
 
     session_regenerate_id(true);
     $_SESSION['cajero'] = $name;
+    pos_canon_touch_activity(true);
     $_SESSION['id_empresa'] = (int)($cashier['id_empresa'] ?? ($config['id_empresa'] ?? 1));
     $_SESSION['id_sucursal'] = (int)($cashier['id_sucursal'] ?? ($config['id_sucursal'] ?? 1));
     $_SESSION['id_almacen'] = (int)($cashier['id_almacen'] ?? ($config['id_almacen'] ?? 1));

@@ -663,7 +663,8 @@ if ($action === '') {
         savedHosts = loadSavedHosts(); renderSavedHosts(); resetSteps(); renderSoftware(); $('allowDelete').disabled=true; setStatus('Panel listo','ok'); resumeActiveJob();
     })();
     </script>
-    </body>
+    <?php include_once __DIR__ . '/lan_footer.php'; ?>
+</body>
     </html>
     <?php
     exit;

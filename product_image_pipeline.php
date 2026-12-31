@@ -1,6 +1,6 @@
 <?php
 
-const PRODUCT_IMAGE_PIPELINE_DIR = '/var/www/assets/product_images/';
+const PRODUCT_IMAGE_PIPELINE_DIR = __DIR__ . '/assets/product_images/';
 const PRODUCT_IMAGE_PIPELINE_SIZES = [800, 400, 200, 192, 96];
 const PRODUCT_IMAGE_PIPELINE_CLEAN_EXTS = [
     '.avif', '.webp', '.jpg', '.jpeg', '.png',
@@ -32,23 +32,22 @@ function product_image_pipeline_cleanup(string $code): void
             @unlink($base . $suffix);
         }
     }
+    $aprobada = PRODUCT_IMAGE_PIPELINE_DIR . 'sync-aprobadas/' . $safe . '.img';
+    if (is_file($aprobada)) @unlink($aprobada);
+    if (is_file($base . '.placeholder')) @unlink($base . '.placeholder');
 }
 
 function product_image_pipeline_has_any(string $code): bool
 {
-    $safe = product_image_pipeline_safe_code($code);
-    if ($safe === '') return false;
-    $base = product_image_pipeline_base_path($safe);
-    foreach (['.avif', '.webp', '.jpg', '.jpeg', '.png'] as $ext) {
-        if (file_exists($base . $ext)) return true;
-    }
-    return false;
+    return product_image_pipeline_find_existing_path($code) !== null;
 }
 
 function product_image_pipeline_find_existing_path(string $code): ?string
 {
     $safe = product_image_pipeline_safe_code($code);
     if ($safe === '') return null;
+    $aprobada = PRODUCT_IMAGE_PIPELINE_DIR . 'sync-aprobadas/' . $safe . '.img';
+    if (is_file($aprobada)) return $aprobada;
     $base = product_image_pipeline_base_path($safe);
     foreach (['.avif', '.webp', '.jpg', '.jpeg', '.png'] as $ext) {
         if (file_exists($base . $ext)) {
@@ -151,12 +150,16 @@ function product_image_pipeline_rebuild_existing(string $code, string $label = '
 
     $existingPath = product_image_pipeline_find_existing_path($safe);
     if ($existingPath !== null && function_exists('imagecreatefromstring')) {
+        $marca = product_image_pipeline_base_path($safe) . '.placeholder';
+        $eraProvisional = is_file($marca);
         $bytes = @file_get_contents($existingPath);
         if ($bytes !== false && $bytes !== '') {
             $src = @imagecreatefromstring($bytes);
             if ($src) {
                 try {
-                    return product_image_pipeline_write_variants($src, $safe) ? 'rebuilt' : 'failed';
+                    $ok = product_image_pipeline_write_variants($src, $safe);
+                    if ($ok && $eraProvisional) @touch($marca);
+                    return $ok ? 'rebuilt' : 'failed';
                 } finally {
                     imagedestroy($src);
                 }
@@ -197,7 +200,9 @@ function product_image_pipeline_ensure_placeholder(string $code, string $label):
     $src = product_image_pipeline_placeholder_source($safe, $label);
     if (!$src) return false;
     try {
-        return product_image_pipeline_write_variants($src, $safe);
+        $ok = product_image_pipeline_write_variants($src, $safe);
+        if ($ok) @touch(product_image_pipeline_base_path($safe) . '.placeholder');
+        return $ok;
     } finally {
         imagedestroy($src);
     }

@@ -29,10 +29,11 @@ $options = $pedido ? (json_decode($pedido['opciones'], true) ?: []) : [];
 <?php if (!$pedido): ?><h1>Reserva no encontrada</h1><p>Comprueba el enlace privado que recibiste al crear tu pedido.</p><a href="cakes.php">Volver al catálogo</a>
 <?php else: ?><h1>Tu reserva #<?= $h(str_pad((string)$pedido['id'],5,'0',STR_PAD_LEFT)) ?></h1><p class="status"><?= $h($estados[$pedido['estado_reserva'] ?? 'PENDIENTE'] ?? 'En revisión') ?></p>
 <?php $cakes = isset($options['items']) && is_array($options['items']) ? $options['items'] : [$options]; foreach ($cakes as $index=>$cake): ?>
-<div class="row"><strong>Cake <?= (int)$index+1 ?>:</strong> <?= $h($cake['nombre'] ?? 'Cake a medida') ?></div>
+<div class="row"><strong><?= ($cake['model'] ?? '') === 'dulce' ? 'Dulce' : 'Cake' ?> <?= (int)$index+1 ?>:</strong> <?= $h($cake['nombre'] ?? 'Cake a medida') ?></div>
 <?php foreach (['flavor'=>'Panetela o sabor','filling'=>'Relleno','coverage'=>'Cobertura','meringue_color'=>'Color del merengue','extra'=>'Extra'] as $key=>$label): if (!empty($cake[$key])): ?><div class="row"><strong><?= $h($label) ?>:</strong> <?= $h($cake[$key]) ?></div><?php endif; endforeach; endforeach; ?>
 <?php if (!empty($options['nota'])): ?><div class="row"><strong>Nota:</strong> <?= $h($options['nota']) ?></div><?php endif; ?>
 <div class="row"><strong>Fecha solicitada:</strong> <?= $h(!empty($options['fecha_solicitada']) ? date('d/m/Y',strtotime($options['fecha_solicitada'])) : 'Por confirmar') ?></div>
 <div class="row"><strong>Total:</strong> <?= $h(number_format((float)$pedido['total'],2)) ?> CUP · <strong>Abonado:</strong> <?= $h(number_format((float)$pedido['abono'],2)) ?> CUP</div>
 <p>Guarda este enlace privado para consultar tu pedido.</p><a href="ticket_view.php?id=<?= (int)$pedido['id'] ?>&amp;token=<?= $h($token) ?>" target="_blank" rel="noopener">Abrir e imprimir el ticket</a>
-<?php endif; ?></main></body></html>
+<?php endif; ?></main><?php include_once __DIR__ . '/lan_footer.php'; ?>
+</body></html>

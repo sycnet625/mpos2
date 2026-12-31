@@ -8,7 +8,8 @@ date_default_timezone_set('America/Havana');
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Digital Neon Clock</title>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&family=Rajdhani:wght@500;700&display=swap');
+    @import url('assets/fonts/pos-fonts.css');
+    @import url('assets/fonts/local-fonts.css');
 
     :root {
       --bg-color: #050505;
@@ -399,5 +400,6 @@ date_default_timezone_set('America/Havana');
     updateTime();
     loadWeather();
   </script>
+<?php include_once __DIR__ . '/lan_footer.php'; ?>
 </body>
 </html>

@@ -35,10 +35,12 @@ try { $pdo->exec("ALTER TABLE mermas_cabecera ADD COLUMN IF NOT EXISTS id_empres
 // --- CARGAR ALMACENES DE LA SUCURSAL ---
 $almacenes = [];
 try {
-    $stmtA = $pdo->prepare("SELECT id, nombre FROM almacenes WHERE id_empresa = ? AND id_sucursal = ? AND activo = 1 ORDER BY nombre ASC");
+    $stmtA = $pdo->prepare("SELECT a.id, a.nombre FROM almacenes a INNER JOIN sucursales s ON s.id = a.id_sucursal WHERE s.id_empresa = ? AND a.id_sucursal = ? AND COALESCE(a.activo, 1) = 1 ORDER BY a.nombre ASC, a.id ASC");
     $stmtA->execute([$EMP_ID, $SUC_ID]);
     $almacenes = $stmtA->fetchAll(PDO::FETCH_ASSOC);
 } catch (Exception $e) {}
+$almacenesIds = array_map(static fn($a) => (int)$a['id'], $almacenes);
+if (!in_array($ALM_ID, $almacenesIds, true)) $ALM_ID = count($almacenesIds) === 1 ? $almacenesIds[0] : 0;
 
 // --- API: BUSCADOR AJAX ---
 if (isset($_GET['action']) && $_GET['action'] === 'search_products') {
@@ -49,7 +51,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'search_products') {
 
     try {
         $idAlmacenBusqueda = isset($_GET['id_almacen']) ? intval($_GET['id_almacen']) : $ALM_ID;
-        $stmtScopeBusqueda = $pdo->prepare("SELECT id FROM almacenes WHERE id = ? AND id_empresa = ? AND id_sucursal = ? AND COALESCE(activo, 1) = 1 LIMIT 1");
+        $stmtScopeBusqueda = $pdo->prepare("SELECT a.id FROM almacenes a INNER JOIN sucursales s ON s.id = a.id_sucursal WHERE a.id = ? AND s.id_empresa = ? AND a.id_sucursal = ? AND COALESCE(a.activo, 1) = 1 LIMIT 1");
         $stmtScopeBusqueda->execute([$idAlmacenBusqueda, $EMP_ID, $SUC_ID]);
         if (!$stmtScopeBusqueda->fetchColumn()) {
             echo json_encode([]);
@@ -137,7 +139,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         // Validar el almacén y consolidar líneas repetidas antes de tocar el stock.
-        $stmtAlmacen = $pdo->prepare("SELECT id FROM almacenes WHERE id = ? AND id_empresa = ? AND id_sucursal = ? AND COALESCE(activo, 1) = 1 LIMIT 1");
+        $stmtAlmacen = $pdo->prepare("SELECT a.id FROM almacenes a INNER JOIN sucursales s ON s.id = a.id_sucursal WHERE a.id = ? AND s.id_empresa = ? AND a.id_sucursal = ? AND COALESCE(a.activo, 1) = 1 LIMIT 1");
         $stmtAlmacen->execute([$mermaAlmId, $EMP_ID, $SUC_ID]);
         if (!$stmtAlmacen->fetchColumn()) {
             throw new Exception('El almacén seleccionado no es válido.');
@@ -294,6 +296,7 @@ try {
                     <div class="col-md-3">
                         <label class="fw-bold text-muted small"><i class="fas fa-warehouse me-1"></i> ALMACÉN</label>
                         <select class="form-select" v-model="selectedAlmacen" @change="filterProds">
+                            <option :value="0" disabled>Seleccione un almacén</option>
                             <option v-for="a in almacenes" :value="a.id">{{a.nombre}}</option>
                         </select>
                     </div>

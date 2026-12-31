@@ -103,8 +103,8 @@ $googleFonts  = [
     <link rel="stylesheet" href="assets/css/all.min.css">
     <?php require_once __DIR__ . '/theme.php'; ?>
     <link rel="stylesheet" href="assets/css/inventory-suite.css">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
+
     <style>
         body { background: var(--pw-body); color: var(--pw-text); }
 
@@ -458,8 +458,8 @@ function renderPreview() {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
+
 ${buildFontLink(bodyFont)}
 ${bodyFont !== headFont ? buildFontLink(headFont) : ''}
 <style>
@@ -550,7 +550,7 @@ function productCard(emoji, name, cat, price, badgeClass, badgeLabel) {
 function buildFontLink(fontName) {
     const fam = GOOGLE_FONTS[fontName];
     if (!fam) return '';
-    return `<link href="https://fonts.googleapis.com/css2?family=${fam}&display=swap" rel="stylesheet">`;
+    return `<link href="assets/fonts/editor-fonts.css" rel="stylesheet">`;
 }
 
 function loadGoogleFontForPreview(fontName) {
@@ -559,7 +559,7 @@ function loadGoogleFontForPreview(fontName) {
     if (!fam) return;
     const link = document.createElement('link');
     link.rel  = 'stylesheet';
-    link.href = `https://fonts.googleapis.com/css2?family=${fam}&display=swap`;
+    link.href = 'assets/fonts/editor-fonts.css';
     document.head.appendChild(link);
     loadedFonts.add(fontName);
 }

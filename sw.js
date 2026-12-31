@@ -30,6 +30,8 @@ self.addEventListener('activate', event => {
 
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
+  // Las comprobaciones LAN deben ir a la red, sin respuesta offline de respaldo.
+  if (url.origin !== self.location.origin) return;
   
   if (url.pathname === '/api_sales.php') {
     event.respondWith(
